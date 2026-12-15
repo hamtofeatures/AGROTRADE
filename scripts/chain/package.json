@@ -1,0 +1,11 @@
+{
+  "name": "agrotrade-chain-tests",
+  "private": true,
+  "description": "Test-only tooling: a local EVM chain (ganache), a Solidity compiler and ethers (reference implementation for cross-checks). Kept out of the production package.json on purpose.",
+  "type": "module",
+  "devDependencies": {
+    "ethers": "6.17.0",
+    "ganache": "7.9.2",
+    "solc": "0.8.26"
+  }
+}

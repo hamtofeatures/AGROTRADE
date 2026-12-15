@@ -1,0 +1,13 @@
+node_modules/
+data/state.json
+data/state.json.tmp
+*.log
+.DS_Store
+data/backups/
+# local runtime data: state, backups and generated admin recovery phrases must never be committed
+data/
+# test-only chain tooling
+scripts/chain/node_modules/
+scripts/chain/package-lock.json
+.env
+.env.*

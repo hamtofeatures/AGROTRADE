@@ -1,0 +1,164 @@
+// Unit tests for B4 account security: password strength + breach screening,
+// new-device sign-in alerts, SMS phone verification and the change-password
+// flow (which arms the 24h withdrawal hold). Run with: npm test
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
+
+const require = createRequire(import.meta.url);
+const { Engine } = require('../src/engine.js');
+const { Api } = require('../src/api.js');
+const { passwordProblemSync, passwordProblem, hashPassword, verifyPassword } = require('../src/auth.js');
+
+function makeEngine() {
+  const e = new Engine();
+  e.state.marketHours.force = 'open';
+  e.save = () => {};
+  return e;
+}
+
+function makeUser(e, id, { demo = false, password = 'Plough-Market-77x' } = {}) {
+  const u = { id, username: id, role: 'user', balance: 1_000_000, positions: [], txs: [], passwordSalt: 's', passwordHash: 'h', createdAt: Date.now() };
+  if (demo) u.demo = true;
+  e.state.users[u.id] = u;
+  return u;
+}
+
+function mockReq(headers = {}) {
+  return { url: new URL('http://x/api/x'), method: 'POST', socket: { remoteAddress: '10.0.0.1' }, headers: { 'user-agent': 'TestAgent/1.0', ...headers } };
+}
+
+test('weak and common passwords are rejected locally', () => {
+  assert.match(passwordProblemSync('password123'), /too common/);
+  assert.match(passwordProblemSync('Password1'), /too common/); // case-insensitive blocklist
+  assert.match(passwordProblemSync('12345678'), /too common/);
+  assert.match(passwordProblemSync('short1'), /at least 8/);
+  assert.match(passwordProblemSync('joseph1234', { username: 'joseph' }), /must not contain your username/);
+  assert.match(passwordProblemSync('abcdefgh'), /mix letters and numbers/);
+  assert.equal(passwordProblemSync('Strong-Pass-77x'), null);
+  assert.equal(passwordProblemSync('Plough-Market-77x'), null); // smoke fixture passes the local checks
+  // 'harvest1234' passes the local checks but IS a breached password — the async
+  // HIBP screening (tested above) is what catches it, which is why the smoke now
+  // uses 'Plough-Market-77x'.
+});
+
+test('breached passwords are caught via the k-anonymity range API, and failures fail open', async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    // the stub answers with the suffix of the exact password under test, like the real range API
+    const sha1 = createHash('sha1').update('Breach-Test-99').digest('hex').toUpperCase();
+    globalThis.fetch = async (url) => {
+      const prefix = String(url).split('/').pop();
+      if (prefix !== sha1.slice(0, 5)) throw new Error('unexpected range prefix');
+      return { ok: true, text: async () => `${sha1.slice(5)}:999\n` };
+    };
+    const breached = await passwordProblem('Breach-Test-99');
+    assert.match(breached, /data breaches/);
+
+    globalThis.fetch = async () => { throw new Error('network down'); };
+    const failOpen = await passwordProblem('Clean-Pass-77x');
+    assert.equal(failOpen, null, 'a HIBP outage must never block a strong password');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('new devices trigger a sign-in alert once, known devices stay silent, demo accounts never alert', () => {
+  const e = makeEngine();
+  const u = makeUser(e, 'alice');
+  e.recordSession('tok1', 'alice', 'Mozilla/5.0 TestBrowser', '1.2.3.4');
+  const first = e.state.notifications.filter((n) => n.userId === 'alice');
+  assert.equal(first.length, 1);
+  assert.match(first[0].message, /new device signed in/);
+  assert.ok(e.state.auditLog.some((a) => a.action === 'signin_new_device'));
+
+  e.recordSession('tok2', 'alice', 'Mozilla/5.0 TestBrowser', '1.2.3.4');
+  assert.equal(e.state.notifications.filter((n) => n.userId === 'alice').length, 1, 'same device+IP must not re-alert');
+
+  e.recordSession('tok3', 'alice', 'Mozilla/5.0 TestBrowser', '5.6.7.8');
+  assert.equal(e.state.notifications.filter((n) => n.userId === 'alice').length, 2, 'a new IP is a new device');
+
+  const d = makeUser(e, 'demo1', { demo: true });
+  e.recordSession('tok4', 'demo1', 'Mozilla/5.0 Demo', '9.9.9.9');
+  assert.equal(e.state.notifications.filter((n) => n.userId === 'demo1').length, 0, 'demo accounts are silent');
+  assert.ok(!d.knownDevices);
+});
+
+test('phone verification: code rides SMS, wrong codes rejected, right code verifies, changing phone un-verifies', () => {
+  const e = makeEngine();
+  const u = makeUser(e, 'bob');
+  assert.equal(e.setPhone(u, '256771234567').ok, true);
+
+  assert.equal(e.requestPhoneVerify(u).ok, true);
+  const code = u.phoneVerify.code;
+  assert.match(code, /^\d{6}$/);
+  const sent = e.state.notifications.filter((n) => n.userId === 'bob' && n.message.includes(code));
+  assert.equal(sent.length, 1, 'the code is delivered through the notification/SMS channel');
+
+  assert.match(e.verifyPhone(u, '000000').error, /Incorrect code/);
+  assert.equal(u.phoneVerified, false, 'saving a phone starts unverified');
+  assert.equal(e.verifyPhone(u, ` ${code} `).ok, true, 'trailing whitespace is tolerated');
+  assert.equal(u.phoneVerified, true);
+  assert.ok(e.state.auditLog.some((a) => a.action === 'phone_verified'));
+
+  e.setPhone(u, '256779999999');
+  assert.equal(u.phoneVerified, false, 'changing the phone resets verification');
+  assert.equal(u.phoneVerify, undefined);
+});
+
+test('change password: wrong current rejected, success re-hashes, signs out other devices and arms the 24h withdrawal hold', async () => {
+  const e = makeEngine();
+  const api = new Api(e);
+  const u = makeUser(e, 'carol');
+  u.passwordSalt = 'salt123';
+  u.passwordHash = await hashPassword('OldPass-11', u.passwordSalt);
+
+  const token = api.issueToken(u, mockReq());
+  const token2 = api.issueToken(u, mockReq({ 'user-agent': 'Other/2.0' }));
+  assert.ok(token && token2);
+
+  const req = mockReq({ authorization: `Bearer ${token}` });
+
+  let r = await api.route(mockReq({ authorization: `Bearer ${token}` }), 'POST', '/api/auth/password', { currentPassword: 'wrong', newPassword: 'NewPass-22', confirmPassword: 'NewPass-22' });
+  assert.equal(r.status, 400);
+  assert.match(r.json.error, /current password is incorrect/);
+
+  r = await api.route(req, 'POST', '/api/auth/password', { currentPassword: 'OldPass-11', newPassword: 'password123', confirmPassword: 'password123' });
+  assert.equal(r.status, 400, 'breached/common new password is refused');
+
+  r = await api.route(req, 'POST', '/api/auth/password', { currentPassword: 'OldPass-11', newPassword: 'NewPass-22', confirmPassword: 'Different-99' });
+  assert.equal(r.status, 400);
+  assert.match(r.json.error, /do not match/);
+
+  r = await api.route(req, 'POST', '/api/auth/password', { currentPassword: 'OldPass-11', newPassword: 'NewPass-22', confirmPassword: 'NewPass-22' });
+  assert.equal(r.status, 200);
+  assert.ok(await verifyPassword('NewPass-22', u.passwordSalt, u.passwordHash), 'new password verifies');
+  assert.ok(u.credentialsChangedAt, 'the hold hook is armed');
+
+  const s = e.state.sessions || {};
+  const { createHash } = await import('node:crypto');
+  const h = (t) => createHash('sha256').update(String(t)).digest('hex');
+  const liveTokens = Object.keys(e.state.tokens || {}).filter((k) => e.state.tokens[k].userId === 'carol');
+  assert.equal(liveTokens.length, 1, 'only the current device survives');
+  assert.equal(liveTokens[0], h(token), 'the current device keeps its session');
+  assert.ok(e.state.auditLog.some((a) => a.action === 'password_changed'));
+  assert.ok(e.state.notifications.some((n) => n.userId === 'carol' && /password was changed/.test(n.message)));
+
+  // the 24h withdrawal hold now applies to carol (hook from the admin-hardening round)
+  e.state.moneyFlags = { depositsPaused: false, withdrawalsPaused: false };
+  e.state.treasury = e.state.treasury || { balanceUgx: 100_000_000 };
+  e.state.cryptoWallets = e.state.cryptoWallets || {};
+  const wd = e.requestCryptoWithdrawal(e.state.users.carol, { method: 'crypto', asset: 'USDT-BEP20', address: '0x' + 'a'.repeat(40), amountUsd: 1 });
+  assert.match(wd.error, /withdrawals unlock 24 hours/, 'credential change arms the withdrawal hold');
+});
+
+test('registration refuses breached-style weak passwords', async () => {
+  const e = makeEngine();
+  const api = new Api(e);
+  const req = mockReq();
+  const r = await api.route(req, 'POST', '/api/auth/register', { username: 'newbie1', email: 'newbie1@example.com', password: 'agrotrade', country: 'UG', tz: 'Africa/Kampala' });
+  assert.equal(r.status, 400);
+  assert.match(r.json.error, /too common/);
+});

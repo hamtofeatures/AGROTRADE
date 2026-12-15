@@ -1,0 +1,25 @@
+{
+  "name": "agrotrade",
+  "version": "0.1.0",
+  "description": "AGROTRADE - mobile-first cash-settled agricultural price trading platform (UGX)",
+  "main": "src/server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "smoke": "node scripts/smoke.mjs",
+    "test": "node --test scripts/*.test.mjs",
+    "test:chain": "npm --prefix scripts/chain install --no-fund --no-audit && node --test scripts/chain/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@noble/curves": "1.9.7",
+    "@noble/hashes": "1.8.2",
+    "@scure/bip32": "1.7.0",
+    "@scure/bip39": "1.6.0",
+    "pg": "^8.23.1"
+  }
+}

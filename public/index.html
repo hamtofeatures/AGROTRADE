@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0a110e" />
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f3f6f3" />
+  <title>AGROTRADE — Trade Agricultural Prices</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="u66" aria-hidden="true">
+    <defs>
+      <symbol id="i-globe" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="12" cy="12" r="9.2"/><ellipse cx="12" cy="12" rx="4.2" ry="9.2"/><path d="M3.2 12h17.6"/><path d="M4.9 7.2c2.1 1.5 12.1 1.5 14.2 0"/><path d="M4.9 16.8c2.1-1.5 12.1-1.5 14.2 0"/></g><g fill="currentColor" stroke="none"><circle cx="12" cy="2.8" r="1.5"/><circle cx="7.8" cy="7.2" r="1.2"/><circle cx="16.6" cy="8.3" r="1.2"/><circle cx="9.4" cy="14.4" r="1.2"/><circle cx="16.1" cy="16.8" r="1.2"/><circle cx="12" cy="21.2" r="1.5"/></g><g fill="none" stroke="currentColor" stroke-width="0.9" stroke-linecap="round"><path d="M12 4.3 7.8 7.2"/><path d="m12 4.3 4.6 4"/><path d="m7.8 7.2 1.6 7.2"/><path d="m16.6 8.3-.5 8.5"/><path d="m9.4 14.4 6.7-6.1"/><path d="m9.4 14.4 6.7 2.4"/><path d="m12 19.7 4.1-2.9"/><path d="m12 19.7-2.6-5.3"/></g></symbol>
+      <symbol id="i-chart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16"/><rect x="4.5" y="9" width="5" height="7" rx="1"/><path d="M17 4v16"/><rect x="14.5" y="6" width="5" height="7" rx="1"/></symbol>
+      <symbol id="i-bolt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 5 13.5h6L10 22l9-12.5h-6L13 2z"/></symbol>
+      <symbol id="i-swap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h13"/><path d="M14 4.5 17.5 8 14 11.5"/><path d="M20 16H7"/><path d="M10 12.5 6.5 16l3.5 3.5"/></symbol>
+      <symbol id="i-coins" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="5.5"/><path d="M13.8 11.2a5.5 5.5 0 1 1-6.6 6.6"/></symbol>
+      <symbol id="i-wallet" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="13" rx="3"/><path d="M3 10h18"/><path d="M15.5 15.5h2"/></symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5.2c0 4.4-3 8.3-7 9.8-4-1.5-7-5.4-7-9.8V6l7-3z"/><path d="M9.2 12l2 2 3.6-4"/></symbol>
+      <symbol id="i-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.98 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.98a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09c0 .68.4 1.3 1.03 1.56a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9c.26.63.88 1.03 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></symbol>
+      <symbol id="i-sprout" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21v-8"/><path d="M12 13c0-4.2-3.1-6.3-7.2-6.3 0 4.2 3.1 6.3 7.2 6.3z"/><path d="M12 13c0-4.2 3.1-6.3 7.2-6.3 0 4.2-3.1 6.3-7.2 6.3z"/></symbol>
+      <symbol id="i-corn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="10.5" rx="4.3" ry="7"/><path d="M12 3.5v14"/><path d="M9.6 5.5c.7 2.2.7 9.8 0 12"/><path d="M14.4 5.5c-.7 2.2-.7 9.8 0 12"/><path d="M8.2 18.5c1.8 2 5.8 2 7.6 0"/></symbol>
+      <symbol id="i-beans" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="8.5" cy="9.8" rx="3" ry="4.4" transform="rotate(-28 8.5 9.8)"/><path d="M7.4 6.8c.9 1 .9 4.8 0 5.9"/><ellipse cx="15.5" cy="14.6" rx="3" ry="4.4" transform="rotate(-28 15.5 14.6)"/><path d="M14.4 11.6c.9 1 .9 4.8 0 5.9"/></symbol>
+      <symbol id="i-coffee" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9h11v4.8A5.2 5.2 0 0 1 10.8 19h-.6A5.2 5.2 0 0 1 5 13.8V9z"/><path d="M16 10.2h1.6a2.4 2.4 0 0 1 0 4.8H16"/><path d="M8.3 5.6c0-1 .9-1.1.9-2.1"/><path d="M12 5.6c0-1 .9-1.1.9-2.1"/></symbol>
+      <symbol id="i-rice" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12.5h15a7.5 7.5 0 0 1-15 0z"/><path d="M8.5 9c0-1.4.9-1.5.9-2.9"/><path d="M13.5 9c0-1.4.9-1.5.9-2.9"/><path d="M6 19.5h12"/></symbol>
+      <symbol id="i-soy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18.5C6 10.5 12 5.5 19 5.5c0 7.5-5.2 13-13 13z"/><circle cx="10.8" cy="13.4" r="1.4"/><circle cx="14.4" cy="9.6" r="1.4"/></symbol>
+
+      <symbol id="i-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></symbol>
+      <symbol id="i-arrow-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></symbol>
+      <symbol id="i-arrow-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M6 13l6 6 6-6"/></symbol>
+      <symbol id="i-trend-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></symbol>
+      <symbol id="i-trend-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7l6 6 4-4 8 8"/><path d="M15 17h6v-6"/></symbol>
+      <symbol id="i-bot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="8" width="14" height="10" rx="2.5"/><path d="M12 8V5"/><circle cx="12" cy="3.6" r="1.2"/><circle cx="9.5" cy="13" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="13" r="1" fill="currentColor" stroke="none"/><path d="M9.5 16h5"/><path d="M5 11H3.5"/><path d="M19 11h1.5"/></symbol>
+      <symbol id="i-trophy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4h8v5a4 4 0 0 1-8 0z"/><path d="M8 6H5v1a3 3 0 0 0 3 3"/><path d="M16 6h3v1a3 3 0 0 1-3 3"/><path d="M12 13v4"/><path d="M8.5 20h7"/></symbol>
+      <symbol id="i-flask" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6"/><path d="M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4A2 2 0 0 0 19 18l-5-9V3"/><path d="M7.5 15h9"/></symbol>
+      <symbol id="i-bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 21h4"/></symbol>
+      <symbol id="i-user" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.6"/><path d="M5 20c.6-3.6 3.4-5.5 7-5.5s6.4 1.9 7 5.5"/></symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
+      <symbol id="i-qr" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2h-2zM18 18h2M14 19v1M19 14v1"/></symbol>
+      <symbol id="i-deposit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="M7 11l5 5 5-5"/><path d="M5 20h14"/></symbol>
+      <symbol id="i-withdraw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V5"/><path d="M7 9l5-5 5 5"/><path d="M5 20h14"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+      <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4l9 16H3z"/><path d="M12 10v4"/><path d="M12 17.2v.1"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></symbol>
+      <symbol id="i-share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="2.4"/><circle cx="17.5" cy="6" r="2.4"/><circle cx="17.5" cy="18" r="2.4"/><path d="M8.2 10.9l7.1-3.6M8.2 13.1l7.1 3.6"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></symbol>
+      <symbol id="i-filter" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M7 12h10M10 18h4"/></symbol>
+      <symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14-4.5L4 9"/><path d="M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14 4.5L20 15"/><path d="M20 20v-5h-5"/></symbol>
+      <symbol id="i-target" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><path d="M12 12v.1"/></symbol>
+      <symbol id="i-stop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 3.5h7l5 5v7l-5 5h-7l-5-5v-7z"/><path d="M8.5 12h7"/></symbol>
+      <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4l9 5-9 5-9-5z"/><path d="M3 14l9 5 9-5"/></symbol>
+      <symbol id="i-drop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5s6 6.3 6 10.5a6 6 0 0 1-12 0c0-4.200 6-10.500 6-10.500z"/></symbol>
+      <symbol id="i-vault" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="12" cy="12" r="3.4"/><path d="M12 8.600V6.500M12 17.500v-2.100"/></symbol>
+      <symbol id="i-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H11v15H5.5A1.5 1.5 0 0 0 4 20.5z"/><path d="M20 5.5A1.5 1.5 0 0 0 18.5 4H13v15h5.5a1.5 1.5 0 0 1 1.5 1.5z"/></symbol>
+      <symbol id="i-chevron-down" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M6 9l6 6 6-6"/></symbol>
+      <symbol id="i-candles" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M7 3v3M7 14v4"/><rect x="5" y="6" width="4" height="8" rx="1"/><path d="M17 6v3M17 17v3"/><rect x="15" y="9" width="4" height="8" rx="1"/></symbol>
+      <symbol id="i-line" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M3 17l5-6 4 3 8-9"/><path d="M3 21h18"/></symbol>
+      <symbol id="i-sliders" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+      <symbol id="i-expand" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+      <symbol id="i-collapse" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></symbol>
+      <symbol id="i-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5"/><path d="M12 8v.1"/></symbol>
+      <symbol id="i-wifi-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h.01"/><path d="M8.5 16.43a5 5 0 0 1 7 0"/><path d="M5 12.86a10 10 0 0 1 5.17-2.69"/><path d="M19 12.86a10 10 0 0 0-2-1.52"/><path d="M2 8.82a15 15 0 0 1 4.18-2.64"/><path d="M22 8.82a15 15 0 0 0-11.29-3.76"/><path d="m2 2 20 20"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14M5 12h14M5 17h14"/></symbol>
+      <symbol id="i-phone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="3" width="10" height="18" rx="2.500"/><path d="M11 18h2"/></symbol>
+      <symbol id="i-gift" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="9" width="16" height="11" rx="2"/><path d="M12 9v11M3.500 9h17"/><path d="M12 9S9 8 9 6a2 2 0 0 1 3-1.500M12 9s3-1 3-3a2 2 0 0 0-3-1.500"/></symbol>
+      <symbol id="i-chat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-8l-4 3v-3H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z"/></symbol>
+      <symbol id="i-id" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.500" y="5.500" width="17" height="13" rx="2.500"/><circle cx="9" cy="11" r="2"/><path d="M6.500 16c.5-1.600 1.500-2.200 2.500-2.200s2 .6 2.500 2.200M14 10h4M14 13.500h3"/></symbol>
+      <symbol id="i-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></symbol>
+    </defs>
+  </svg>
+  <div id="app">
+    <!-- Login screen -->
+    <section id="auth-screen" class="screen">
+      <div class="auth-card">
+        <div class="logo logo-row"><img class="logo-ic" src="/icon-512.png" alt="AGROTRADE logo" />AGROTRADE</div>
+        <p class="tagline">Trade crop prices. No delivery.</p>
+
+        <!-- Step 0: choose real or demo -->
+        <div id="auth-step-choice">
+          <button id="btn-choice-real" class="choice-card">
+            <svg class="choice-ic" aria-hidden="true"><use href="#i-shield"/></svg>
+            <span class="choice-txt"><b>Real account</b><small>Trade with real money — log in with email &amp; password, wallets secured by 12-word phrases.</small></span>
+          </button>
+          <button id="btn-choice-demo" class="choice-card">
+            <svg class="choice-ic" aria-hidden="true"><use href="#i-coins"/></svg>
+            <span class="choice-txt"><b>Demo account</b><small>Practice with 1,000,000 UGX paper money — just a username and password, no risk.</small></span>
+          </button>
+        </div>
+
+        <!-- Step 1a: real account log in (email + password) -->
+        <div id="auth-step-login" class="hidden">
+          <button id="btn-back-choice-login" class="back-choice">← All account types</button>
+          <div class="field"><label>Email or username</label><input id="auth-email" type="text" autocomplete="username" placeholder="you@example.com" /></div>
+          <div class="field"><label>Password</label><input id="auth-password" type="password" autocomplete="current-password" placeholder="your password" /></div>
+          <div class="field hidden" id="totp-field"><label>Admin code (2FA)</label><input id="auth-totp" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code from your authenticator" /></div>
+          <div id="auth-error" class="error"></div>
+          <button id="btn-login" class="btn primary u67" >Login</button>
+          <button id="btn-forgot" class="link muted u68" >Forgot Password?</button>
+          <div class="row muted u69" >
+            <button id="btn-goto-register" class="link u70" >Create account</button>
+            <button id="btn-goto-phrase-login" class="link u70" >Old account? Use phrase</button>
+          </div>
+        </div>
+
+        <!-- Step 1b: real account registration (email + password) -->
+        <div id="auth-step-register" class="hidden">
+          <button id="btn-back-login" class="back-choice">← Back to log in</button>
+          <div class="field"><label>Username (your public handle)</label><input id="auth-username" autocomplete="username" placeholder="e.g. joseph" /><div id="username-hint" class="muted u13" aria-live="polite" ></div></div>
+          <div class="field"><label>Email</label><input id="reg-email" type="email" autocomplete="email" placeholder="you@example.com" /><div id="email-hint" class="muted u13" aria-live="polite" ></div></div>
+          <div class="field"><label>Password (min 8 characters)</label><input id="reg-password" type="password" autocomplete="new-password" placeholder="choose a strong password" /></div>
+          <div class="field" id="country-field">
+            <label>Country <span class="muted" id="loc-detect-note"></span></label>
+            <select id="auth-country"></select>
+          </div>
+          <div class="field"><label>Referral code (optional)</label><input id="auth-ref" autocapitalize="characters" placeholder="e.g. REF4K2" /></div>
+          <label class="check-row" id="terms-row">
+            <input type="checkbox" id="terms-accepted" />
+            <span>I am 18+ and accept the Terms &amp; Conditions. Trading is high-risk.</span>
+          </label>
+          <details class="legal"><summary>Read the Terms &amp; Conditions</summary><div class="legal-body" id="terms-text"></div></details>
+          <div id="auth-error" class="error"></div>
+          <button id="btn-register" class="btn primary">Create account</button>
+        </div>
+
+        <!-- Step 1c: legacy phrase login (username first) -->
+        <div id="auth-step-phrase-user" class="hidden">
+          <button id="btn-back-login-2" class="back-choice">← Back to log in</button>
+          <div class="field"><label>Username</label><input id="phrase-username" autocomplete="username" placeholder="your username" /></div>
+          <div id="phrase-user-error" class="error"></div>
+          <button id="btn-phrase-user-next" class="btn primary">Continue — ask for my phrase words</button>
+        </div>
+
+        <!-- Step 1d: demo login -->
+        <div id="auth-step-demo" class="hidden">
+          <button id="btn-back-choice-demo" class="back-choice">← All account types</button>
+          <div class="demo-card">
+            <b>🧪 Demo account</b>
+            <div class="muted u71" >1,000,000 UGX practice money — no phrase, no risk. Your demo trades are saved for next time.</div>
+            <input id="demo-user" autocomplete="off" placeholder="demo username" class="u67" />
+            <input id="demo-pass" type="password" placeholder="demo password (min 4 characters)" class="u72" />
+            <button id="btn-demo" class="btn small primary u73" >Enter demo</button>
+            <div id="demo-error" class="error"></div>
+          </div>
+        </div>
+
+        <!-- Step 2a: your wallet phrase (registration) -->
+        <div id="auth-step-phrase" class="hidden">
+          <h3 class="u52">Your Main wallet phrase</h3>
+          <p class="muted u74" >These 12 words <b>secure your Main wallet</b>. Write them down on paper and keep them safe. They are shown <b>only this once</b> — we store no copy. Sending money and withdrawals will ask for a few of them. Logging in uses your email and password.</p>
+          <div id="phrase-grid" class="phrase-grid"></div>
+          <label class="check-row"><input type="checkbox" id="phrase-written" /> I have written all 12 words down</label>
+          <div id="phrase-error" class="error"></div>
+          <button id="btn-phrase-done" class="btn primary" disabled>Continue to login</button>
+        </div>
+
+        <!-- Step 2b: word challenge (login) -->
+        <div id="auth-step-challenge" class="hidden">
+          <h3 class="u52">Verify it's you</h3>
+          <p class="muted u74" >Enter these words from your secret phrase, in this order:</p>
+          <div id="challenge-inputs"></div>
+          <div id="challenge-error" class="error"></div>
+          <button id="btn-verify" class="btn primary">Verify &amp; log in</button>
+          <button id="btn-challenge-back" class="btn ghost">Back</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main app -->
+    <section id="main-screen" class="screen hidden">
+      <div class="shell-body">
+      <div id="practice-strip" class="strip hidden">Practice mode — no real money <a href="#" id="demo-exit" class="link">Exit</a></div>
+      <header class="shell-head">
+        <div class="bar">
+          <button id="nav-back" class="ib hidden" aria-label="Go back"><svg class="tab-ic" aria-hidden="true"><use href="#i-back"/></svg></button>
+          <h1 id="ttl">Markets</h1>
+          <button id="btn-notif" class="ib" aria-label="Notifications"><svg class="tab-ic" aria-hidden="true"><use href="#i-bell"/></svg><span id="notif-badge" class="dot hidden" role="status" aria-live="polite">0</span></button>
+        </div>
+      </header>
+      <div id="paused-banner" class="paused-banner hidden">⏸ Market paused by admin</div>
+      <div id="closed-banner" class="paused-banner hidden"><svg class="ic u24"  aria-hidden="true"><use href="#i-lock"/></svg> Market closed — trading opens Monday 00:00 EAT</div>
+      <div id="offline-banner" class="paused-banner hidden"></div>
+      <div id="stale-banner" class="paused-banner hidden">Prices out of date — reconnecting…</div>
+      <main id="view"></main>
+      </div>
+      <nav class="tabs" id="tabs" aria-label="Main">
+        <button class="tab" data-tab="markets" data-route="#/markets" aria-current="page"><svg class="tab-ic" aria-hidden="true"><use href="#i-chart"/></svg><span>Markets</span></button>
+        <button class="tab" data-tab="trade" data-route="#/trade"><svg class="tab-ic" aria-hidden="true"><use href="#i-bolt"/></svg><span>Trade</span></button>
+        <button class="tab" data-tab="wallet" data-route="#/wallet"><svg class="tab-ic" aria-hidden="true"><use href="#i-wallet"/></svg><span>Wallet</span></button>
+        <button class="tab" data-tab="earn" data-route="#/earn"><svg class="tab-ic" aria-hidden="true"><use href="#i-drop"/></svg><span>Earn</span></button>
+        <button class="tab hidden" data-tab="admin" data-route="#/admin"><svg class="tab-ic" aria-hidden="true"><use href="#i-shield"/></svg><span>Watchtower</span></button>
+        <button class="tab" data-tab="account" data-route="#/account"><svg class="tab-ic" aria-hidden="true"><use href="#i-user"/></svg><span>Account</span></button>
+      </nav>
+    </section>
+
+    <div id="veil" class="veil"></div>
+    <div id="sheet" class="sheet" role="dialog" aria-modal="true" aria-label="Action sheet"></div>
+
+    <div id="toast" class="toast hidden"></div>
+  </div>
+  <script src="/qrcode.js"></script>
+  <script src="/app.js?__BUILD__"></script>
+</body>
+</html>
