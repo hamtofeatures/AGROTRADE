@@ -125,3 +125,38 @@ test('a native transfer credits the user in UGX and can never double-credit', ()
   e.creditWalletTransfer('BNB-BEP20', tr, u);
   assert.equal(u.balance, round(30 * 3700, 2), 'idempotent: the same transfer never credits twice');
 });
+
+test('fetchCryptoUsd falls through blocked Binance to the next working source', async () => {
+  const origHttp = prices.setHttpForTests;
+  const http = (map) => async (url) => {
+    const k = Object.keys(map).find((x) => url.includes(x));
+    if (!k) throw new Error('no route ' + url);
+    if (map[k] instanceof Error) throw map[k];
+    return map[k];
+  };
+  try {
+    prices.setHttpForTests(http({
+      'api.binance.com': new Error('HTTP 451 for https://api.binance.com'),
+      'okx.com': { data: [{ last: '601.25' }] },
+    }));
+    assert.equal(await prices.fetchCryptoUsd('BNB'), 601.25, 'OKX serves the price when Binance is geo-blocked');
+
+    prices.setHttpForTests(http({
+      'api.binance.com': new Error('HTTP 451'),
+      'okx.com': new Error('HTTP 403'),
+      'bybit.com': { result: { list: [{ lastPrice: '600.9' }] } },
+    }));
+    assert.equal(await prices.fetchCryptoUsd('BNB'), 600.9, 'Bybit serves the price when Binance and OKX fail');
+
+    prices.setHttpForTests(http({
+      'api.binance.com': new Error('HTTP 451'),
+      'okx.com': new Error('HTTP 403'),
+      'bybit.com': new Error('HTTP 403'),
+      'coingecko.com': { binancecoin: { usd: 599.5 } },
+    }));
+    assert.equal(await prices.fetchCryptoUsd('BNB'), 599.5, 'CoinGecko is the last resort');
+
+    prices.setHttpForTests(http({ 'api.binance.com': new Error('HTTP 451') }));
+    await assert.rejects(() => prices.fetchCryptoUsd('BNB'), /all sources failed/, 'every source down -> hard error');
+  } finally { prices.setHttpForTests(undefined); }
+});
