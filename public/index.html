@@ -110,6 +110,29 @@
           </div>
         </div>
 
+        <!-- Step 1c: password reset via the 12-word recovery phrase -->
+        <div id="auth-step-forgot" class="hidden">
+          <button id="btn-forgot-back-login" class="back-choice">← Back to login</button>
+          <h3 class="u52">Reset your password</h3>
+          <p class="muted u74">Your 12-word recovery phrase is your master key. Prove it to set a new password.</p>
+          <div id="forgot-error" class="error"></div>
+          <div id="forgot-step-username">
+            <div class="field"><label>Username</label><input id="forgot-username" autocomplete="username" placeholder="e.g. joseph" /></div>
+            <button id="btn-forgot-start" class="btn primary">Continue</button>
+          </div>
+          <div id="forgot-step-words" class="hidden">
+            <p class="muted u74">Enter these words from your secret phrase, in this order:</p>
+            <div id="forgot-inputs"></div>
+            <div class="field"><label>New password (min 8 characters)</label><input id="forgot-pass" type="password" autocomplete="new-password" placeholder="new password" /></div>
+            <div class="field"><label>Repeat the new password</label><input id="forgot-pass2" type="password" autocomplete="new-password" placeholder="repeat it" /></div>
+            <button id="btn-forgot-reset" class="btn primary">Set new password</button>
+          </div>
+          <div id="forgot-step-done" class="hidden">
+            <p>Password reset. All devices were signed out — log in with your new password.</p>
+            <button id="btn-forgot-tologin" class="btn primary">Go to login</button>
+          </div>
+        </div>
+
         <!-- Step 1b: real account registration (email + password) -->
         <div id="auth-step-register" class="hidden">
           <button id="btn-back-login" class="back-choice">← Back to log in</button>

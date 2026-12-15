@@ -184,3 +184,37 @@ test('applyState keeps modern states (password, phrase, demo users) and only dis
   assert.equal(parked[0].reason, 'old PIN auth format');
   assert.equal(parked[0].raw.users.old.pinHash, 'h');
 });
+
+test('password reset via the 12-word phrase: challenge, reset, old password dies, new works', async () => {
+  const e = makeEngine();
+  const api = new Api(e);
+  const reg = await api.route(mockReq(), 'POST', '/api/auth/register', { username: 'resette', email: 'resette@example.com', password: 'Plough-Market-77x', country: 'UG', tz: 'Africa/Kampala' });
+  assert.equal(reg.status, 200);
+  const phrase = reg.json.phrase;
+
+  const f1 = await api.route(mockReq(), 'POST', '/api/auth/forgot-password', { username: 'resette' });
+  assert.equal(f1.status, 200);
+  assert.ok(f1.json.challengeId);
+  const words = f1.json.positions.map((p) => phrase[p - 1]);
+
+  const wrongWords = await api.route(mockReq(), 'POST', '/api/auth/reset-password', { username: 'resette', challengeId: f1.json.challengeId, words: words.map((w) => (w === 'zebra' ? 'oak' : 'zebra')), newPassword: 'Fresh-Plough-88z', confirmPassword: 'Fresh-Plough-88z' });
+  assert.equal(wrongWords.status, 401, 'wrong phrase words are rejected');
+
+  const ok = await api.route(mockReq(), 'POST', '/api/auth/reset-password', { username: 'resette', challengeId: f1.json.challengeId, words, newPassword: 'Fresh-Plough-88z', confirmPassword: 'Fresh-Plough-88z' });
+  assert.equal(ok.status, 200);
+
+  const oldLogin = await api.route(mockReq(), 'POST', '/api/auth/login', { email: 'resette@example.com', password: 'Plough-Market-77x' });
+  assert.equal(oldLogin.status, 401, 'the old password no longer works');
+  const newLogin = await api.route(mockReq(), 'POST', '/api/auth/login', { email: 'resette@example.com', password: 'Fresh-Plough-88z' });
+  assert.equal(newLogin.status, 200, 'the new password logs in');
+
+  const reused = await api.route(mockReq(), 'POST', '/api/auth/reset-password', { username: 'resette', challengeId: f1.json.challengeId, words, newPassword: 'Another-Plough-99', confirmPassword: 'Another-Plough-99' });
+  assert.equal(reused.status, 401, 'a used challenge can never be replayed');
+
+  const f2 = await api.route(mockReq(), 'POST', '/api/auth/forgot-password', { username: 'resette' });
+  const wrongUser = await api.route(mockReq(), 'POST', '/api/auth/reset-password', { username: 'someoneelse', challengeId: f2.json.challengeId, words: f2.json.positions.map((p) => phrase[p - 1]), newPassword: 'Another-Plough-99', confirmPassword: 'Another-Plough-99' });
+  assert.equal(wrongUser.status, 401, 'the nickname must match the challenged account');
+
+  const audit = e.state.auditLog.filter((a) => a.action === 'password_reset_via_phrase');
+  assert.equal(audit.length, 1, 'the reset is audited once');
+});

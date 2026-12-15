@@ -415,6 +415,52 @@ class Api {
       return this.ok({ challengeId: c.challengeId, positions: c.positions, ttl: CHALLENGE_TTL_MS });
     }
 
+    // ----- auth: forgot password — step 1: nickname + phrase challenge -----
+    if (method === 'POST' && path === '/api/auth/forgot-password') {
+      if (!this.rateLimit(`forgot:${this.ip(req)}`, 10, 3600_000)) {
+        return { status: 429, json: { error: 'Too many attempts \u2014 try again later' } };
+      }
+      const username = String(body.username || '').trim().toLowerCase();
+      const lockMs = this.lockedUntil(username, this.ip(req)) - Date.now();
+      if (lockMs > 0) {
+        return this.bad(`Too many failed logins for this account \u2014 try again in ${Math.ceil(lockMs / 60_000)} minute(s)`, 429);
+      }
+      const user = Object.values(s.users).find((u) => u.username === username);
+      if (!user) {
+        const c = this.createChallenge(null, 'password-reset');
+        return this.ok({ challengeId: c.challengeId, positions: c.positions, ttl: CHALLENGE_TTL_MS });
+      }
+      if (user.demo || !user.passwordHash) return this.bad('This account has no password to reset \u2014 demo accounts log in with the demo button');
+      const c = this.createChallenge(user.id, 'password-reset', { walletId: user.activeWalletId });
+      return this.ok({ challengeId: c.challengeId, positions: c.positions, ttl: CHALLENGE_TTL_MS });
+    }
+
+    // ----- auth: forgot password — step 2: verify phrase words, set a new password -----
+    if (method === 'POST' && path === '/api/auth/reset-password') {
+      if (!this.rateLimit(`reset:${this.ip(req)}`, 20, 3600_000)) {
+        return { status: 429, json: { error: 'Too many attempts \u2014 try again later' } };
+      }
+      const username = String(body.username || '').trim().toLowerCase();
+      const r = await this.verifyChallenge(body.challengeId, body.words, 'password-reset');
+      if (r.error || !r.user || r.user.username !== username) {
+        this.recordAuthFailure(username, this.ip(req));
+        return this.bad(r.error || 'Incorrect words \u2014 check your phrase and try again', 401);
+      }
+      const me = r.user;
+      const problem = await passwordProblem(String(body.newPassword || ''), { username: me.username });
+      if (problem) return this.bad(problem);
+      if (body.newPassword !== body.confirmPassword) return this.bad('The two new passwords do not match');
+      me.passwordSalt = crypto.randomBytes(16).toString('hex');
+      me.passwordHash = await hashPassword(String(body.newPassword), me.passwordSalt);
+      me.credentialsChangedAt = now(); // arms the 24h withdrawal hold
+      this.engine.signOutAllSessions(me.id, null);
+      this.engine.audit('password_reset_via_phrase', me.username, this.ip(req));
+      this.engine.notifyUser(me, 'AGROTRADE: your password was reset using your recovery phrase and all devices were signed out. Not you? Contact support immediately.');
+      this.recordAuthSuccess(username, this.ip(req));
+      this.engine.save();
+      return this.ok({ ok: true });
+    }
+
     // ----- auth: step 2 of login — email + password (new accounts) -----
     if (method === 'POST' && path === '/api/auth/login' && body.email) {
       if (!this.rateLimit(`login:${this.ip(req)}`, 60, 3600_000)) {
