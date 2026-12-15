@@ -171,7 +171,7 @@ function clearTimers() {
 /* ================= AUTH ================= */
 
 function showAuthStep(step) {
-  ['choice', 'login', 'register', 'phrase-user', 'phrase', 'challenge', 'demo'].forEach((x) => {
+  ['choice', 'login', 'register', 'phrase-user', 'phrase', 'challenge', 'demo', 'forgot'].forEach((x) => {
     const el = $(`#auth-step-${x}`);
     if (el) el.classList.toggle('hidden', x !== step);
   });
@@ -286,6 +286,44 @@ async function verifyLogin() {
   } catch (e) {
     $('#challenge-error').textContent = e.message;
     if (/authenticator/i.test(e.message)) { const f = $('#totp-field'); if (f) f.classList.remove('hidden'); }
+  }
+}
+
+async function forgotPasswordStart() {
+  const username = $('#forgot-username').value.trim();
+  const err = $('#forgot-error');
+  if (err) err.textContent = '';
+  if (!username) { if (err) err.textContent = 'Enter your username'; return; }
+  try {
+    const r = await api('auth/forgot-password', 'POST', { username });
+    S.pendingReset = { ...r, username };
+    $('#forgot-inputs').innerHTML = r.positions
+      .map((p, i) => `<div class="field"><label>Word #${p}</label><input id="forgot-word-${i}" autocomplete="off" autocapitalize="none" placeholder="word ${p} of your phrase" /></div>`)
+      .join('');
+    $('#forgot-step-username').classList.add('hidden');
+    $('#forgot-step-words').classList.remove('hidden');
+    const first = $('#forgot-word-0');
+    if (first) first.focus();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function forgotPasswordReset() {
+  const c = S.pendingReset;
+  const err = $('#forgot-error');
+  if (!c) return;
+  if (err) err.textContent = '';
+  const words = c.positions.map((_, i) => $(`#forgot-word-${i}`).value);
+  try {
+    await api('auth/reset-password', 'POST', { username: c.username, challengeId: c.challengeId, words, newPassword: $('#forgot-pass').value, confirmPassword: $('#forgot-pass2').value });
+    S.pendingReset = null;
+    $('#forgot-pass').value = '';
+    $('#forgot-pass2').value = '';
+    $('#forgot-step-words').classList.add('hidden');
+    $('#forgot-step-done').classList.remove('hidden');
+  } catch (e) {
+    if (err) err.textContent = e.message;
   }
 }
 
@@ -4039,8 +4077,20 @@ $('#btn-phrase-user-next').onclick = phraseLoginStart;
 $('#phrase-username').addEventListener('keydown', (e) => { if (e.key === 'Enter') phraseLoginStart(); });
 $('#auth-password').addEventListener('keydown', (e) => { if (e.key === 'Enter') emailLogin(); });
 $('#btn-forgot').onclick = () => {
-  $('#auth-error').textContent = 'Password reset is handled by support — write to us in Settings → Support once you are in, or create a new account.';
+  $('#forgot-step-username').classList.remove('hidden');
+  $('#forgot-step-words').classList.add('hidden');
+  $('#forgot-step-done').classList.add('hidden');
+  $('#forgot-username').value = '';
+  const fu = $('#forgot-username');
+  if (fu) fu.value = $('#auth-email').value.includes('@') ? '' : $('#auth-email').value.trim();
+  showAuthStep('forgot');
+  if (fu) fu.focus();
 };
+$('#btn-forgot-back-login').onclick = () => showAuthStep('login');
+$('#btn-forgot-start').onclick = forgotPasswordStart;
+$('#forgot-username').addEventListener('keydown', (e) => { if (e.key === 'Enter') forgotPasswordStart(); });
+$('#btn-forgot-reset').onclick = forgotPasswordReset;
+$('#btn-forgot-tologin').onclick = () => showAuthStep('login');
 $('#btn-demo').onclick = enterDemo;
 $('#demo-pass').addEventListener('keydown', (e) => { if (e.key === 'Enter') enterDemo(); });
 $('#demo-exit').onclick = (e) => { e.preventDefault(); logout(); };
