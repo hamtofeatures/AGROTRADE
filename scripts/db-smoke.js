@@ -33,9 +33,14 @@ class MockPool {
       return { rows: [] };
     }
     if (sql.startsWith('DELETE FROM agrotrade_backups')) return { rows: [] };
+    if (sql.startsWith('SELECT pg_try_advisory_lock')) return { rows: [{ ok: true }] };
+    if (sql.startsWith('SELECT pg_advisory_unlock')) return { rows: [{ ok: true }] };
     throw new Error('mock pool: unexpected sql: ' + sql.slice(0, 80));
   }
   async end() { this.ended = true; }
+  async connect() {
+    return { query: (sql, params) => this.query(sql, params), release: () => {} };
+  }
 }
 
 Module.prototype.require = function (id) {

@@ -3290,6 +3290,7 @@ function newWalletAddress() {
 
 module.exports = {
   Engine,
+  SINGLETON_LOCK_ID,
   newWalletAddress,
   isMarketOpenAt,
   nextMarketBoundaryAt,
