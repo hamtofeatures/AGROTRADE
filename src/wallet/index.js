@@ -34,6 +34,7 @@ function defaultChains(env = process.env) {
       chainId: num(pick('CHAIN_ID'), a.chainId), rpc: a.rpc, decimals: a.decimals, contracts: a.contracts,
       payContract: pick('PAY_TOKEN') || a.contracts[0], confirmations: num(pick('CONFIRMATIONS'), a.confirmations),
       nativeSymbol: a.nativeSymbol, maxGas: a.maxGas, label: a.network, short: a.short,
+      native: !!a.native,
     };
   }
   return out;
@@ -86,7 +87,7 @@ class NativeWallet {
       try {
         const cid = evm.hexToNum(await evm.rpc(c.rpc, 'eth_chainId'));
         if (cid !== c.chainId) throw Object.assign(new Error(`RPC is chain ${cid}, expected ${c.chainId}`), { permanent: true });
-        for (const token of (c.native ? [] : new Set([c.payContract, ...c.contracts]))) {
+        for (const token of (c.native || (!c.contracts.length && !c.payContract) ? [] : new Set([c.payContract, ...c.contracts]))) {
           const dec = evm.hexToNum(await evm.rpc(c.rpc, 'eth_call', [{ to: token, data: '0x313ce567' }, 'latest']));
           if (dec !== c.decimals) throw Object.assign(new Error(`token ${token.slice(0, 10)}\u2026 has ${dec} decimals, expected ${c.decimals}`), { permanent: true });
           const sym = decodeStr(await evm.rpc(c.rpc, 'eth_call', [{ to: token, data: '0x95d89b41' }, 'latest']));

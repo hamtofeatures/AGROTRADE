@@ -885,7 +885,7 @@ class Api {
       }
       if (body.method === 'crypto') {
         const asset = String(body.asset || '');
-        const configured = this.engine.cryptoAssetInfo().find((a) => a.id === asset && (a.address || a.payoutNative));
+        const configured = this.engine.cryptoAssetInfo().find((a) => a.id === asset && (a.payoutNative || (a.address && !a.nativeOnly)));
         if (!configured) return this.bad('This asset is not available for payouts yet — contact support');
         const address = String(body.address || '').trim();
         if (!isValidAddress(asset, address)) return this.bad('That does not look like a valid wallet address for this network');

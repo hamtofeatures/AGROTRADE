@@ -37,6 +37,26 @@ test('BNB-BEP20 is a native, deposit-only, auto-credited asset', () => {
   assert.equal(a.nativeSymbol, 'BNB');
 });
 
+test('defaultChains keeps the native flag and verify() needs no token contract for native assets', async () => {
+  const { defaultChains } = require('../src/wallet/index.js');
+  const chains = defaultChains({ AGRO_WALLET_NETWORKS: 'BNB' });
+  const c = chains['BNB-BEP20'];
+  assert.ok(c, 'BNB-BEP20 must be built from AGRO_WALLET_NETWORKS=BNB');
+  assert.equal(c.native, true, 'the native flag must survive defaultChains (this was the boot-time StackUnderflow bug)');
+  assert.equal(c.payContract, undefined, 'native assets have no token contract');
+
+  const nw = new NativeWallet({ chains, xpub: null, hotKey: null, requireVerify: true });
+  const orig = evm.rpc;
+  evm.rpc = async (rpc, method) => {
+    if (method === 'eth_chainId') return '0x38';                       // 56
+    throw new Error(`eth_call must never run for a native asset, got ${method}`);
+  };
+  try {
+    const status = await nw.verify('BNB-BEP20');
+    assert.equal(status['BNB-BEP20'].ok, true, 'native asset verifies on chain id alone');
+  } finally { evm.rpc = orig; }
+});
+
 test('scanNativeDeposits: only watched addresses, only real value, operator outflows excluded', async () => {
   const blocks = {
     70: [{ hash: '0x71', from: HOT, to: ADDR, value: '0x1', transactionIndex: '0x0', blockNumber: '0x46' }],                    // operator top-up: excluded
