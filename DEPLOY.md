@@ -31,7 +31,37 @@ Notes:
 - The local `data/state.json` keeps mirroring every save as a fallback; if the database is ever unreachable at boot, the app runs from the file instead of going down.
 - One snapshot per day is written to the `agrotrade_backups` table (the last 14 days are kept), in addition to the local daily backups.
 - The keep-alive variable below is still recommended: it stops the host from sleeping the service, which would pause the bots between user visits.
-- Existing file data is not migrated automatically — deploy the database setting once, then register users (or copy the file content into the `agrotrade_state` row) if you need the old accounts.
+
+### Migrating an existing `data/state.json` into Neon
+
+If the app already ran with the local file and has real accounts, migrate that state into Postgres **before** switching the host over to `DATABASE_URL`:
+
+```bash
+# with the app stopped (the script refuses while a live instance holds the lock)
+DATABASE_URL=postgresql://neondb_owner:...@ep-xxxx-pooler...neon.tech/neondb?sslmode=require \
+  node scripts/migrate-state-to-postgres.mjs --file data/state.json
+```
+
+The script is careful and idempotent:
+
+- it validates the file first and refuses the old PIN auth format (which the engine would silently drop);
+- it refuses to run while an AGROTRADE instance is live against that database;
+- if the database already holds a different state it refuses; `--force` proceeds but copies the existing row into `agrotrade_backups` first;
+- it writes the state into the `agrotrade_state` row exactly as the engine saves it, backfills the relational tables, then re-reads the row and verifies it matches the file byte-for-value;
+- it never modifies, moves or deletes `data/state.json`.
+
+Then:
+
+1. Set `DATABASE_URL` on the host (step 2 above) and deploy.
+2. Confirm the boot log shows `[engine] state loaded from the database — users, balances and market history intact` and `Storage: database (DATABASE_URL)`.
+3. Sign in and verify the accounts, balances and history.
+4. Only after that, archive the original file (keep it as a belt-and-braces copy):
+
+   ```bash
+   mv data/state.json data/state.json.pre-migration
+   ```
+
+   The database is now the primary store; the engine still mirrors every save to the file path while it exists.
 
 ## Option B: put the state file on a persistent volume
 
