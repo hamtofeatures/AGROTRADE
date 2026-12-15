@@ -858,8 +858,8 @@ class Engine {
         if (r.error) continue;
         closed++;
         realized += r.pnl;
-        this.logTx(u, 'shock_close', r.pnl, `House price adjustment (${pct > 0 ? '+' : ''}${pct}% on ${m.id}) moved the price against your ${pos.side.toUpperCase()} position and closed it at ${r.pnl >= 0 ? '+' : ''}${r.pnl.toFixed(0)} UGX. See Account > How prices work.`);
-        this.notifyUser(u, `AGROTRADE: house price adjustment of ${pct > 0 ? '+' : ''}${pct}% on ${m.id}. Your ${pos.side.toUpperCase()} position was closed automatically at ${r.pnl >= 0 ? '+' : ''}${r.pnl.toFixed(0)} UGX \u2014 the price moved against your side.`);
+        this.logTx(u, 'shock_close', r.pnl, `Price adjustment (${pct > 0 ? '+' : ''}${pct}% on ${m.id}) moved the price against your ${pos.side.toUpperCase()} position and closed it at ${r.pnl >= 0 ? '+' : ''}${r.pnl.toFixed(0)} UGX. See Account > How prices work.`);
+        this.notifyUser(u, `AGROTRADE: price adjustment of ${pct > 0 ? '+' : ''}${pct}% on ${m.id}. Your ${pos.side.toUpperCase()} position was closed automatically at ${r.pnl >= 0 ? '+' : ''}${r.pnl.toFixed(0)} UGX \u2014 the price moved against your side.`);
       }
     }
     if (closed) {
@@ -1133,7 +1133,7 @@ class Engine {
         takeProfit: opts.takeProfit || null,
       };
       user.positions.push(pos);
-      this.logTx(user, 'trade_open', -(treasuryFee + lpFee), `${side.toUpperCase()} ${qty.toFixed(2)} ${m.base} @ ${price.toFixed(2)} UGX vs house (fee ${fmtFee(treasuryFee + lpFee)} UGX)`);
+      this.logTx(user, 'trade_open', -(treasuryFee + lpFee), `${side.toUpperCase()} ${qty.toFixed(2)} ${m.base} @ ${price.toFixed(2)} UGX (fee ${fmtFee(treasuryFee + lpFee)} UGX)`);
       this.save();
       return { ok: true, position: pos };
     }

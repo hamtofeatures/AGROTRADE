@@ -392,9 +392,9 @@ const TAB_ROOTS = ['markets', 'trade', 'wallet', 'earn', 'account', 'admin', 'se
 
 const TERMS_HTML = `
 <h4>1. Eligibility</h4><p>You must be 18 or older. One account per person.</p>
-<h4>2. What AGROTRADE is</h4><p>A cash-settled price-trading venue for maize, beans, coffee, rice and soybeans. No goods are bought, sold or delivered. You trade price movements only, against the house, in your local currency.</p>
+<h4>2. What AGROTRADE is</h4><p>A cash-settled price-trading venue for maize, beans, coffee, rice and soybeans. No goods are bought, sold or delivered. You trade price movements only, against the platform's automated market maker, in your local currency.</p>
 <h4>3. Risk</h4><p>Trading is high-risk. You can lose some or all of your funds. Only trade money you can afford to lose. Past price moves do not predict future ones.</p>
-<h4>4. Prices and house adjustments</h4><p>Prices move with supply and demand. When the market is strongly one-sided, the house may adjust its quote by up to 2.5%, in the house's favour. When one side of the market clearly dominates, the house may also extend the day's move towards that day's range edge against the heavier side, in published steps of at most 2.5% each, until the edge is reached. Positions that have lost 10% or more of their margin may be closed at the adjusted price. Every adjustment is published in the public log under How prices work.</p>
+<h4>4. Prices and risk-managing adjustments</h4><p>Prices move with supply and demand. When the market is strongly one-sided, the platform's market maker may adjust its quote by up to 2.5% to manage its risk, which can move the price against open positions. When one side of the market clearly dominates, it may also extend the day's move towards that day's range edge against the heavier side, in published steps of at most 2.5% each, until the edge is reached. Positions that have lost 10% or more of their margin may be closed at the adjusted price. Every adjustment is published in the public log under How prices work.</p>
 <h4>5. Market hours</h4><p>Monday 00:00 to Saturday 00:00 East Africa Time. Trading is paused outside these hours or when the operator pauses the market.</p>
 <h4>6. Deposits, withdrawals and transfers</h4><p>Deposits are credited after confirmation. Withdrawals and transfers are confirmed with words from your secret phrase and may be limited until you verify your ID. Keep your secret phrase private and written down: it cannot be recovered.</p>
 <h4>7. Points and rewards</h4><p>XP points have no cash value. Referrals pay points, never cash.</p>
@@ -843,16 +843,16 @@ function viewTrade(el, isUpdate) {
           <button id="tk-sell" class="tk-btn sell"><span class="tk-t">${ic('trend-down', 20)} SELL SHORT</span><span class="tk-sub" id="tk-sell-sub"></span></button>
         </div>
         <details class="tk-details"><summary>Order summary and risk</summary><div class="sum" id="tk-sum"></div></details>
-        <p class="muted tk-note" id="tk-note">When the market is strongly one-sided, the house can adjust its quote by up to 2.5% in its favour. <a class="link" href="#/account/prices">How prices work</a></p>
+        <p class="muted tk-note" id="tk-note">When the market is strongly one-sided, the platform's market maker can adjust its quote by up to 2.5% to manage its risk, which can move the price against open positions. <a class="link" href="#/account/prices">How prices work</a></p>
       </div>
       <div class="card" id="ob-card">
         <div class="row">
-          <h3>House order book</h3>
+          <h3>Market order book</h3>
           <div class="seg-mini" id="ob-tab"><button data-ob="book" class="active">Book</button><button data-ob="trades">My trades</button></div>
         </div>
         <div id="ob-book"><div class="empty">Loading\u2026</div></div>
         <div id="ob-trades" class="hidden"></div>
-        <p class="muted u13" id="ob-hint">The house quotes every level \u2014 tap any row to fill the ticket, or the middle price for a market order.</p>
+        <p class="muted u13" id="ob-hint">The platform quotes every level \u2014 tap any row to fill the ticket, or the middle price for a market order.</p>
       </div>
       </div>
       `;
@@ -869,7 +869,7 @@ function viewTrade(el, isUpdate) {
 
     // ---- info bubbles ----
     const INFO = {
-      price: 'The price of one lot (one unit of the base commodity) in UGX, quoted by the house.',
+      price: 'The price of one lot (one unit of the base commodity) in UGX, quoted by the platform.',
       lots: '1 lot = 1 unit of the base commodity. Position size = lots \u00d7 price.',
       lev: 'Leverage multiplies your position and your risk. Higher leverage means faster liquidation.',
       sl: 'Closes the position automatically if the price moves against you to this level.',
@@ -1078,7 +1078,7 @@ function renderRefCard(m) {
     row('Quoted vs fair value', `${dev >= 0 ? '+' : '\u2212'}${Math.abs(dev).toFixed(2)}%`, Math.abs(dev) < 1 ? '' : (dev > 0 ? 'green' : 'red')),
   ].join('');
   setHtml(box, `<div class="row"><h3>World reference</h3><span class="mchip ${r.live ? 'live' : ''}">${r.live ? '<i class="live-dot"></i>Live' : 'Not live'} \u2022 ${time(r.asOf)}</span></div>${rows}
-    <p class="muted ref-note">World futures are wholesale benchmarks. AGROTRADE converts them to UGX and calibrates them to local farm-gate levels${b.factor ? ` (\u00d7${b.factor})`: ''}; the house then quotes around that fair value.</p>`);
+    <p class="muted ref-note">World futures are wholesale benchmarks. AGROTRADE converts them to UGX and calibrates them to local farm-gate levels${b.factor ? ` (\u00d7${b.factor})`: ''}; the platform then quotes around that fair value.</p>`);
 }
 
 function updateTradeHeader() {
@@ -1761,7 +1761,7 @@ function openOrderSheet(side) {
     <div class="field"><label>Take profit (UGX, optional)</label><input id="os-tp" type="number" step="any" inputmode="decimal" placeholder="optional" /></div>
     <div class="field"><label>Stop loss (UGX, optional)</label><input id="os-sl" type="number" step="any" inputmode="decimal" placeholder="optional" /></div>
     <div class="sum" id="os-sum"></div>
-    <p class="muted u14" >When the market is strongly one-sided, the house can adjust its quote by up to 2.5% in its favour, and can extend the day's move towards the day's range edge against the heavier side \u2014 <a href="#/account/prices">How prices work</a></p>
+    <p class="muted u14" >When the market is strongly one-sided, the platform's market maker can adjust its quote by up to 2.5% to manage its risk, and can extend the day's move towards the day's range edge against the heavier side \u2014 <a href="#/account/prices">How prices work</a></p>
     <button id="os-submit" class="btn ${side === 'long' ? '' : 'sell'}"></button>
     <button id="os-cancel" class="btn ghost u12" >Cancel</button>
   `);
@@ -2225,7 +2225,7 @@ function cssVar(name) {
 const FAQ_ITEMS = [
   ['How does a swap work?', 'A swap converts your cash into commodity exposure (or back) in one tap at the current market price. A small fee applies and a slippage guard protects you if the price moves too much while the swap executes.'],
   ['What does “cash-settled” mean?', 'No maize, beans or coffee ever changes hands. You only earn or lose the difference between the price you opened at and the price when you closed.'],
-  ['Who is on the other side of my trade?', 'The house — an automated market maker that quotes both buy and sell prices continuously and takes the opposite side of trades.'],
+  ['Who is on the other side of my trade?', 'The platform\u2019s automated market maker \u2014 a service that quotes both buy and sell prices continuously and takes the opposite side of trades to keep the market liquid.'],
   ['What is liquidity provision?', 'You add funds to a market pool and earn a share of that market’s trading fees. The pool’s value moves with prices, so it can also lose value (impermanent loss).'],
   ['When can I trade?', 'The market opens Monday 00:00 and closes Saturday 00:00 (East Africa Time). Outside those hours prices are paused and orders cannot fill.'],
   ['I lost my phrase — can you restore my account?', 'Your secret phrase is the only proof of ownership of a real account. Keep it offline and private. The operator cannot recover it for you.'],
@@ -2327,8 +2327,8 @@ function viewSettings(el, isUpdate) {
       </div>`;
     } else if (view === 'prices') {
       body = `<div class="card"><h3>${ic('bolt')} How prices work</h3>
-        <p class="sub">Prices move only through supply and demand: when more traders buy, the price rises; when more sell, it falls. Every trade is against the house, which quotes both sides and keeps the market liquid.</p>
-        <p class="sub"><b>House price adjustments.</b> When the market is strongly one-sided, the house can adjust its quote by up to <b>2.5%</b> \u2014 always in the house's favour, never against it \u2014 and positions that have lost <b>10% or more</b> of their margin can be closed at the adjusted price. <b>Daily range.</b> When one side of the market clearly dominates, the house may also extend the day's move towards that day's range edge against the heavier side \u2014 in published steps of at most 2.5% each, stopping at the edge. A balanced market is left alone. Adjustments ride the normal price rule, are capped, and every one is published below as it happens.</p>
+        <p class="sub">Prices move only through supply and demand: when more traders buy, the price rises; when more sell, it falls. Every trade is against the platform's automated market maker, which quotes both sides and keeps the market liquid.</p>
+        <p class="sub"><b>Risk-managing adjustments.</b> When the market is strongly one-sided, the platform can adjust its quote by up to <b>2.5%</b> to manage its risk \u2014 an adjustment can move the price against open positions \u2014 and positions that have lost <b>10% or more</b> of their margin can be closed at the adjusted price. <b>Daily range.</b> When one side of the market clearly dominates, the platform may also extend the day's move towards that day's range edge against the heavier side \u2014 in published steps of at most 2.5% each, stopping at the edge. A balanced market is left alone. Adjustments ride the normal price rule, are capped, and every one is published below as it happens.</p>
         <div id="adjust-list" class="muted u39" >\u2026</div>
       </div>`;
     } else if (view === 'terms') {
@@ -2345,7 +2345,7 @@ function viewSettings(el, isUpdate) {
         <button id="btn-changepw" class="btn small primary">Change password</button></div>`);
     } else if (view === 'about') {
       body = `<div class="card"><h3>About AGROTRADE</h3>
-        <p class="sub">AGROTRADE is a mobile-first, cash-settled price-trading venue for African agricultural commodities \u2014 maize, beans, coffee, rice and soybeans. No goods are delivered; you trade price movements only, against an automated market-making house, in your local currency.</p>
+        <p class="sub">AGROTRADE is a mobile-first, cash-settled price-trading venue for African agricultural commodities \u2014 maize, beans, coffee, rice and soybeans. No goods are delivered; you trade price movements only, against the platform's automated market maker, in your local currency.</p>
         <p class="muted u40" >Market hours: Monday 00:00 \u2192 Saturday 00:00 (East Africa Time). Support: open a ticket in the Support tile.</p>
         <p class="muted u11" >build ${esc(((document.querySelector('script[src*="app.js"]') || {}).src || '').split('?')[1] || 'dev')}</p>
       </div>`;
@@ -3159,7 +3159,7 @@ async function loadAdjustments() {
     const r = await api('adjustments');
     const list = r.adjustments || [];
     if (!list.length) { setHtml(box, '<div class="empty">No adjustments have happened yet \u2014 they only occur when the market is strongly one-sided.</div>'); return; }
-    setHtml(box, `<p class="sub u52" >Last ${list.length} adjustment${list.length === 1 ? '' : 's'} \u2014 always in the house's favour:</p>` + list.map((a) => `
+    setHtml(box, `<p class="sub u52" >Last ${list.length} adjustment${list.length === 1 ? '' : 's'} \u2014 published as they happen:</p>` + list.map((a) => `
       <div class="row u42" >
         <span>${esc(a.pair)}</span>
         <span class="${a.pct > 0 ? 'green' : 'red'}">${ic('bolt')} ${a.pct > 0 ? '+' : ''}${a.pct}%</span>

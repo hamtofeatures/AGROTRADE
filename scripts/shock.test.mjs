@@ -86,12 +86,12 @@ test('adjustments close heavily-losing positions and tell the user why', () => {
   assert.ok(u.balance > 1_000_000 - 100_000, 'remaining margin plus realized PnL is credited back');
   const tx = u.txs.find((t) => t.type === 'shock_close');
   assert.ok(tx, 'a shock_close transaction is recorded');
-  assert.match(tx.note, /House price adjustment/);
+  assert.match(tx.note, /Price adjustment/);
   assert.match(tx.note, /\+2% on MAIZE-BEANS/);
   assert.match(tx.note, /How prices work/);
   assert.doesNotMatch(tx.note, /[Mm]arket shock/, 'the word shock must not reach users');
   const notif = e.state.notifications.find((n) => n.userId === 'u1');
-  assert.ok(notif && /house price adjustment/i.test(notif.message));
+  assert.ok(notif && /price adjustment/i.test(notif.message));
   assert.equal(e.state.adjustLog[0].closed, 1, 'public log entry records the forced close');
   assert.ok(typeof e.state.adjustLog[0].closedPnl === 'number');
   assert.ok(e.state.auditLog.some((a) => a.action === 'price_adjustment_close'));
