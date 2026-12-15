@@ -410,6 +410,7 @@ class Api {
         return this.ok({ challengeId: c.challengeId, positions: c.positions, ttl: CHALLENGE_TTL_MS });
       }
       if (user.demo) return this.bad('That is a demo nickname — use the demo button on the login screen');
+      if (user.role !== 'admin' && user.passwordHash) return this.bad('This account logs in with its email and password — use the login form');
       const c = this.createChallenge(user.id, 'login');
       return this.ok({ challengeId: c.challengeId, positions: c.positions, ttl: CHALLENGE_TTL_MS });
     }
@@ -885,7 +886,7 @@ class Api {
       }
       if (body.method === 'crypto') {
         const asset = String(body.asset || '');
-        const configured = this.engine.cryptoAssetInfo().find((a) => a.id === asset && (a.address || a.payoutNative));
+        const configured = this.engine.cryptoAssetInfo().find((a) => a.id === asset && (a.payoutNative || (a.address && !a.nativeOnly)));
         if (!configured) return this.bad('This asset is not available for payouts yet — contact support');
         const address = String(body.address || '').trim();
         if (!isValidAddress(asset, address)) return this.bad('That does not look like a valid wallet address for this network');

@@ -162,3 +162,25 @@ test('registration refuses breached-style weak passwords', async () => {
   assert.equal(r.status, 400);
   assert.match(r.json.error, /too common/);
 });
+
+test('applyState keeps modern states (password, phrase, demo users) and only discards true PIN-era users', () => {
+  const e = makeEngine();
+  const parked = [];
+  e.quarantineState = (raw, reason) => parked.push({ raw, reason });
+
+  const modern = JSON.parse(JSON.stringify(new Engine().state));
+  modern.users = {
+    pw: { id: 'pw', username: 'pw', role: 'user', passwordHash: 'h', passwordSalt: 's', demo: false },
+    ph: { id: 'ph', username: 'ph', role: 'admin', phraseHashes: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l'], salt: 's' },
+    dm: { id: 'dm', username: 'demo_dm', role: 'user', demo: true, demoPassHash: 'h' },
+  };
+  e.applyState(modern);
+  assert.equal(e.state.users.pw.username, 'pw', 'password accounts keep the state alive');
+  assert.equal(parked.length, 0, 'nothing parked for a modern state');
+
+  const pinEra = { users: { old: { id: 'old', username: 'old', role: 'user', pinHash: 'h' } }, markets: {}, commodities: {} };
+  e.applyState(pinEra);
+  assert.equal(parked.length, 1, 'the discarded PIN-era state is parked, not silently dropped');
+  assert.equal(parked[0].reason, 'old PIN auth format');
+  assert.equal(parked[0].raw.users.old.pinHash, 'h');
+});

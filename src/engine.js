@@ -276,8 +276,15 @@ class Engine {
   }
 
   applyState(raw) {
-    if (raw && Object.values(raw.users || {}).some((u) => !u.phraseHashes && !u.demo)) {
+    // Modern accounts authenticate with user-level phraseHashes (phrase login),
+    // passwordHash (email+password; their wallet phrase hashes live on the
+    // wallet, not here) or demoPassHash (demo). Only the pre-hardening PIN
+    // format has none of these. A state containing any PIN-era user cannot be
+    // trusted for logins, so it is discarded — but never silently: park a copy
+    // in the backup table first.
+    if (raw && Object.values(raw.users || {}).some((u) => !u.phraseHashes && !u.passwordHash && !u.demo)) {
       console.error('[engine] state uses the old PIN auth format — starting fresh');
+      this.quarantineState(raw, 'old PIN auth format');
       raw = null;
     }
     if (raw) {
@@ -463,6 +470,20 @@ class Engine {
     }
   }
 
+  // Last-resort safety net: before the engine discards a loaded state it cannot
+  // use, park a copy in the backup table so nothing is ever silently destroyed.
+  // Best effort — a storage failure here must never block the boot.
+  quarantineState(raw, reason) {
+    if (!raw || typeof raw !== 'object' || !this.db) return;
+    const day = 'quarantine-' + new Date().toISOString().replace(/[:.]/g, '-');
+    const payload = JSON.stringify(raw);
+    const q = BACKUP_KEY
+      ? this.db.query('INSERT INTO agrotrade_backups (day, data, enc) VALUES ($1, NULL, $2) ON CONFLICT (day) DO NOTHING', [day, dbmodel.encryptBackup(BACKUP_KEY, Buffer.from(payload))])
+      : this.db.query('INSERT INTO agrotrade_backups (day, data) VALUES ($1, $2::jsonb) ON CONFLICT (day) DO NOTHING', [day, payload]);
+    q.then(() => console.error(`[engine] the discarded state was parked in agrotrade_backups as "${day}" (${reason})`))
+      .catch((e) => console.error('[engine] could not park the discarded state:', e.message));
+  }
+
   // Postgres/Neon storage: when DATABASE_URL is set, the state lives in a JSONB
   // row there and survives every deploy. If the database cannot be reached at
   // boot the engine falls back to the local state file so the market keeps running.
@@ -507,8 +528,10 @@ class Engine {
       try { dbHost = new URL(process.env.DATABASE_URL || process.env.NEON_DATABASE_URL).host; } catch (_) { /* keep blank */ }
       if (r.rows.length) {
         this.applyState(r.rows[0].data);
-        console.log(`[engine] state loaded from the database — users, balances and market history intact`);
-        console.log(`[engine] database: ${dbHost} — users in this database: ${Object.keys(this.state.users).length}`);
+        const users = Object.values(this.state.users || {});
+        const withPassword = users.filter((u) => u.passwordHash).length;
+        const demo = users.filter((u) => u.demo).length;
+        console.log(`[engine] state loaded from the database — ${users.length} users (${withPassword} password, ${demo} demo), balances and market history intact`);
       } else {
         console.log(`[engine] EMPTY database (${dbHost}) — saving the fresh seed state. If you had accounts, this is a different database than the one they were saved to (check DATABASE_URL).`);
         await this.persistDb();

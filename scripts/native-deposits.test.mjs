@@ -37,6 +37,26 @@ test('BNB-BEP20 is a native, deposit-only, auto-credited asset', () => {
   assert.equal(a.nativeSymbol, 'BNB');
 });
 
+test('defaultChains keeps the native flag and verify() needs no token contract for native assets', async () => {
+  const { defaultChains } = require('../src/wallet/index.js');
+  const chains = defaultChains({ AGRO_WALLET_NETWORKS: 'BNB' });
+  const c = chains['BNB-BEP20'];
+  assert.ok(c, 'BNB-BEP20 must be built from AGRO_WALLET_NETWORKS=BNB');
+  assert.equal(c.native, true, 'the native flag must survive defaultChains (this was the boot-time StackUnderflow bug)');
+  assert.equal(c.payContract, undefined, 'native assets have no token contract');
+
+  const nw = new NativeWallet({ chains, xpub: null, hotKey: null, requireVerify: true });
+  const orig = evm.rpc;
+  evm.rpc = async (rpc, method) => {
+    if (method === 'eth_chainId') return '0x38';                       // 56
+    throw new Error(`eth_call must never run for a native asset, got ${method}`);
+  };
+  try {
+    const status = await nw.verify('BNB-BEP20');
+    assert.equal(status['BNB-BEP20'].ok, true, 'native asset verifies on chain id alone');
+  } finally { evm.rpc = orig; }
+});
+
 test('scanNativeDeposits: only watched addresses, only real value, operator outflows excluded', async () => {
   const blocks = {
     70: [{ hash: '0x71', from: HOT, to: ADDR, value: '0x1', transactionIndex: '0x0', blockNumber: '0x46' }],                    // operator top-up: excluded
@@ -104,4 +124,39 @@ test('a native transfer credits the user in UGX and can never double-credit', ()
   assert.equal(dep.status, 'approved');
   e.creditWalletTransfer('BNB-BEP20', tr, u);
   assert.equal(u.balance, round(30 * 3700, 2), 'idempotent: the same transfer never credits twice');
+});
+
+test('fetchCryptoUsd falls through blocked Binance to the next working source', async () => {
+  const origHttp = prices.setHttpForTests;
+  const http = (map) => async (url) => {
+    const k = Object.keys(map).find((x) => url.includes(x));
+    if (!k) throw new Error('no route ' + url);
+    if (map[k] instanceof Error) throw map[k];
+    return map[k];
+  };
+  try {
+    prices.setHttpForTests(http({
+      'api.binance.com': new Error('HTTP 451 for https://api.binance.com'),
+      'okx.com': { data: [{ last: '601.25' }] },
+    }));
+    assert.equal(await prices.fetchCryptoUsd('BNB'), 601.25, 'OKX serves the price when Binance is geo-blocked');
+
+    prices.setHttpForTests(http({
+      'api.binance.com': new Error('HTTP 451'),
+      'okx.com': new Error('HTTP 403'),
+      'bybit.com': { result: { list: [{ lastPrice: '600.9' }] } },
+    }));
+    assert.equal(await prices.fetchCryptoUsd('BNB'), 600.9, 'Bybit serves the price when Binance and OKX fail');
+
+    prices.setHttpForTests(http({
+      'api.binance.com': new Error('HTTP 451'),
+      'okx.com': new Error('HTTP 403'),
+      'bybit.com': new Error('HTTP 403'),
+      'coingecko.com': { binancecoin: { usd: 599.5 } },
+    }));
+    assert.equal(await prices.fetchCryptoUsd('BNB'), 599.5, 'CoinGecko is the last resort');
+
+    prices.setHttpForTests(http({ 'api.binance.com': new Error('HTTP 451') }));
+    await assert.rejects(() => prices.fetchCryptoUsd('BNB'), /all sources failed/, 'every source down -> hard error');
+  } finally { prices.setHttpForTests(undefined); }
 });
