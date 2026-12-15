@@ -3200,13 +3200,13 @@ function renderExternalAddresses() {
   const manual = assets.filter((a) => !a.native);
   const natCard = nat.length ? `
     <div class="dep-net dep-mine">
-      <div class="row u55" ><b>Your personal USDT address</b><button class="btn small ghost" data-copy="${nat[0].id}">Copy</button></div>
+      <div class="row u55" ><b>Your personal deposit address</b><button class="btn small ghost" data-copy="${nat[0].id}">Copy</button></div>
       <code class="u56">${esc(nat[0].address)}</code>
-      <div class="muted u10">Accepted networks \u2014 choose any of these in your exchange or wallet:</div>
-      <div class="net-chips">${nat.map((a) => `<span class="mchip net-chip">${esc(a.network)}${a.confirmations ? ` \u2022 ${a.confirmations} conf.` : ''}</span>`).join('')}</div>
+      <div class="muted u10">Accepted assets \u2014 choose any of these in your exchange or wallet:</div>
+      <div class="net-chips">${nat.map((a) => `<span class="mchip net-chip">${esc(a.id.replace('USDT-', 'USDT '))}${a.confirmations ? ` \u2022 ${a.confirmations} conf.` : ''}</span>`).join('')}</div>
       <div class="qr-box u12" data-qrbox="${nat[0].id}"></div>
       <button class="btn small ghost u57" data-qr="${nat[0].id}">\u2b07 Download QR code</button>
-      <div class="muted u10">Works for USDT on the networks above only. This address is yours alone \u2014 no TxID needed. Other coins or networks cannot be recovered.</div>
+      <div class="muted u10">Works for the assets listed above only. This address is yours alone \u2014 deposits are credited automatically, no TxID needed. Other coins or networks cannot be recovered.</div>
     </div>` : '';
   list.innerHTML = natCard + manual.map((a) => `
     <div class="dep-net u54" >
@@ -3311,16 +3311,17 @@ async function loadWdCryptoAssets() {
     S.usdUgx = r.usdUgx;
     const seg = $('#wd-asset-seg');
     if (!seg) return;
-    if (!S.cryptoAssets.length) {
+    const wdAssets = (r.assets || []).filter((a) => !a.nativeOnly);   // native-chain assets (BNB) are deposit-only
+    if (!wdAssets.length) {
       seg.innerHTML = '<span class="muted">No crypto assets available for payouts yet</span>';
       return;
     }
-    if (!S.wdAsset || !S.cryptoAssets.some((a) => a.id === S.wdAsset)) S.wdAsset = S.cryptoAssets[0].id;
-    seg.innerHTML = S.cryptoAssets.map((a) => `<button data-wasset="${a.id}" class="${a.id === S.wdAsset ? 'active' : ''}">${a.id.replace('USDT-', 'USDT ')}</button>`).join('');
+    if (!S.wdAsset || !wdAssets.some((a) => a.id === S.wdAsset)) S.wdAsset = wdAssets[0].id;
+    seg.innerHTML = wdAssets.map((a) => `<button data-wasset="${a.id}" class="${a.id === S.wdAsset ? 'active' : ''}">${a.id.replace('USDT-', 'USDT ')}</button>`).join('');
     seg.querySelectorAll('[data-wasset]').forEach((b) => {
       b.onclick = () => { S.wdAsset = b.dataset.wasset; loadWdCryptoAssets(); };
     });
-    const a = S.cryptoAssets.find((x) => x.id === S.wdAsset);
+    const a = wdAssets.find((x) => x.id === S.wdAsset);
     const upd = () => {
       const usd = Number($('#wd-usd').value || 0);
       $('#wd-crypto-note').textContent = S.usdUgx ? `≈ ${fmt(usd * S.usdUgx)} UGX — 1% network fee, you receive ≈ ${fmt(usd * S.usdUgx * 0.99)} UGX in ${a.id.replace('USDT-', 'USDT ')}` : '';
