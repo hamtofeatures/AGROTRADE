@@ -1,0 +1,2957 @@
+From b3132eb10d89d32252f64d45f7bde9dbc05ed8d0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 16:51:43 +0000
+Subject: [PATCH 1/4] Native EVM wallets: per-user deposit addresses,
+ server-signed payouts, offline sweep tool
+
+- Per-user USDT deposit addresses derived from an xpub (server cannot spend them);
+  scanner auto-credits confirmed BNB Chain / X Layer deposits, holds them while deposits are paused
+- Hot-wallet payouts: admin-approved, per-payout and daily caps, write-ahead signed tx,
+  crash-safe rebroadcast, auto-settle on confirmation, admin alerts on revert/stuck
+- Offline operator tool: seed/xpub/hot-key generation, address check, deposit sweep to cold storage
+- Lockfile: chain-test tooling isolated in scripts/chain so 'npm ci --omit=dev' stays clean (0 vulns)
+- Users no longer see payout internals (approver, nonce, raw tx) in /api/withdrawals
+- Docs: DEPLOY.md native wallet runbook
+---
+ .dockerignore                        |   2 +
+ DEPLOY.md                            |  56 +++++
+ package-lock.json                    |  79 +++++++
+ package.json                         |   7 +-
+ public/app.js                        |  60 ++++--
+ public/styles.css                    |   4 +
+ scripts/chain/helpers/evmchain.mjs   |  42 ++++
+ scripts/chain/package.json           |  11 +
+ scripts/chain/wallet-chain.test.mjs  | 155 ++++++++++++++
+ scripts/chain/wallet-engine.test.mjs | 187 +++++++++++++++++
+ scripts/chain/wallet.test.mjs        |  58 ++++++
+ scripts/wallet-tool.mjs              |  56 +++++
+ src/api.js                           |  43 ++--
+ src/engine.js                        | 300 ++++++++++++++++++++++++++-
+ src/server.js                        |   5 +
+ src/wallet/evm.js                    | 119 +++++++++++
+ src/wallet/hdkey.js                  |  20 ++
+ src/wallet/index.js                  | 171 +++++++++++++++
+ src/wallet/sweep.js                  |  81 ++++++++
+ 19 files changed, 1417 insertions(+), 39 deletions(-)
+ create mode 100644 scripts/chain/helpers/evmchain.mjs
+ create mode 100644 scripts/chain/package.json
+ create mode 100644 scripts/chain/wallet-chain.test.mjs
+ create mode 100644 scripts/chain/wallet-engine.test.mjs
+ create mode 100644 scripts/chain/wallet.test.mjs
+ create mode 100644 scripts/wallet-tool.mjs
+ create mode 100644 src/wallet/evm.js
+ create mode 100644 src/wallet/hdkey.js
+ create mode 100644 src/wallet/index.js
+ create mode 100644 src/wallet/sweep.js
+
+diff --git a/.dockerignore b/.dockerignore
+index 0da942f..115ed81 100644
+--- a/.dockerignore
++++ b/.dockerignore
+@@ -3,3 +3,5 @@ data
+ *.log
+ .git
+ .gitignore
++scripts/chain
++**/node_modules
+diff --git a/DEPLOY.md b/DEPLOY.md
+index b4e94ad..b6891ea 100644
+--- a/DEPLOY.md
++++ b/DEPLOY.md
+@@ -133,3 +133,59 @@ The tool only writes a file (mode 0600); it never touches the live database. To
+ ```
+ DATABASE_URL=... node scripts/verify-audit.mjs --db
+ ```
++
++## Native wallets (BNB Chain + X Layer USDT)
++
++AGROTRADE can run its own wallets instead of Binance. Read this whole section before enabling it: **once the hot wallet key is on the server, a server breach can lose whatever float is in it.**
++
++### How the money is separated
++
++| Piece | Where it lives | Can the server spend it? |
++|---|---|---|
++| **Master seed** (24 words) | Paper, offline, 2 copies | No: it never touches the server |
++| **`AGRO_EVM_XPUB`** (public key) | Server env | **No.** It can only compute each user's deposit address and watch it |
++| **User deposit addresses** | Derived per user from the xpub | No. You sweep them to cold storage with the offline tool |
++| **`AGRO_HOT_EVM_KEY`** (hot wallet) | Server env | **Yes, only this wallet.** Keep a small float: a day or two of withdrawals |
++| **Cold wallet** | Hardware wallet / offline | No |
++
++The server refuses to start if `AGRO_EVM_XPUB` is an `xprv` (a key that can spend).
++
++### Setup (about 15 minutes)
++
++1. On a **trusted, offline computer**: `node scripts/wallet-tool.mjs new`. It prints the 24-word seed, the xpub and a hot key. Write the seed on paper. Never paste it into the server, a chat or a cloud note.
++2. On Render set `AGRO_EVM_XPUB` and `AGRO_HOT_EVM_KEY` (plus `AGRO_BACKUP_KEY`, see above). Redeploy; the log shows `[wallet] native wallets: deposits ON, payouts ON from hot wallet 0x...`.
++3. Verify with the tool: `node scripts/wallet-tool.mjs check <xpub> 0` must print the same address the app shows the first user.
++4. Fund the hot wallet with a **small** amount of USDT and a little gas: **BNB** for BNB Chain and **OKB** for X Layer. The Admin wallet panel shows both balances.
++5. **Test with $5 on each network before announcing it.**
++
++### What users and admins see
++
++* Each user gets one personal address (same on BNB Chain and X Layer). Deposits are credited automatically after 15 (BNB Chain) / 20 (X Layer) confirmations: no TxID needed. USDT only.
++* Under `AGRO_WALLET_MIN_DEPOSIT_USD` (default 1) a deposit is listed as dust and not credited. While deposits are paused, or the FX rate looks wrong, deposits are held and credited when that clears: they are never lost.
++* A withdrawal is paid from **Admin ▸ Withdrawals ▸ Pay via AGROTRADE wallet**. With two or more admins, a second admin must approve first. The server signs, stores the signed transaction **before** broadcasting (so a crash can never double-pay), sends it, and settles the withdrawal automatically once the network confirms it. A payout that reverts or sticks raises an admin alert.
++
++### Limits (all adjustable)
++
++| Variable | Default | Meaning |
++|---|---|---|
++| `AGRO_HOT_MAX_TX_USD` | 1000 | Largest single payout from the hot wallet. Bigger ones are paid by hand from cold storage |
++| `AGRO_HOT_DAILY_USD` | 5000 | Total the hot wallet may send per day |
++| `AGRO_BSC_CONFIRMATIONS`, `AGRO_XLAYER_CONFIRMATIONS` | 15, 20 | Blocks before a deposit or payout counts |
++| `AGRO_XLAYER_PAY_TOKEN` | USDT | Token contract paid out on X Layer (switch to USDT0 here if you hold that instead) |
++
++### Sweeping deposits to cold storage (do this regularly)
++
++Deposits stay on the users' addresses until you sweep them. On the offline machine (it needs only an RPC connection):
++
++```
++echo "<your 24 words>" | node scripts/wallet-tool.mjs sweep --asset USDT-BEP20 --to <cold address> --count 500
++echo "<your 24 words>" | node scripts/wallet-tool.mjs sweep --asset USDT-BEP20 --to <cold address> --count 500 --gas-key <key with a little BNB> --execute
++```
++
++The first command is a dry run. Each address with at least $5 gets a small gas top-up from `--gas-key` and is swept. Move part of the cold balance back to the hot wallet when its float runs low.
++
++### Not covered yet
++
++* **Solana (USDT-SOL)** still uses the pinned-address + TxID flow and Binance payouts. Native Solana wallets are the next step.
++* The hot wallet pays on the networks above only. Moving value *between* networks needs a bridge, which is not included.
++* Test on a testnet or with small amounts first. The code is verified against a local EVM chain and against `ethers`, but the public RPC nodes and real USDT contracts are the final check.
+diff --git a/package-lock.json b/package-lock.json
+index dff97df..b8d2f76 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -9,12 +9,91 @@
+       "version": "0.1.0",
+       "license": "MIT",
+       "dependencies": {
++        "@noble/curves": "1.9.7",
++        "@noble/hashes": "1.8.2",
++        "@scure/bip32": "1.7.0",
++        "@scure/bip39": "1.6.0",
+         "pg": "^8.23.1"
+       },
+       "engines": {
+         "node": ">=18"
+       }
+     },
++    "node_modules/@noble/curves": {
++      "version": "1.9.7",
++      "resolved": "https://registry.npmjs.org/@noble/curves/-/curves-1.9.7.tgz",
++      "integrity": "sha512-gbKGcRUYIjA3/zCCNaWDciTMFI0dCkvou3TL8Zmy5Nc7sJ47a0jtOeZoTaMxkuqRo9cRhjOdZJXegxYE5FN/xw==",
++      "license": "MIT",
++      "dependencies": {
++        "@noble/hashes": "1.8.0"
++      },
++      "engines": {
++        "node": "^14.21.3 || >=16"
++      },
++      "funding": {
++        "url": "https://paulmillr.com/funding/"
++      }
++    },
++    "node_modules/@noble/curves/node_modules/@noble/hashes": {
++      "version": "1.8.0",
++      "resolved": "https://registry.npmjs.org/@noble/hashes/-/hashes-1.8.0.tgz",
++      "integrity": "sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A==",
++      "license": "MIT",
++      "engines": {
++        "node": "^14.21.3 || >=16"
++      },
++      "funding": {
++        "url": "https://paulmillr.com/funding/"
++      }
++    },
++    "node_modules/@noble/hashes": {
++      "version": "1.8.2",
++      "resolved": "https://registry.npmjs.org/@noble/hashes/-/hashes-1.8.2.tgz",
++      "integrity": "sha512-VikVyIydzTgljeRv24Tm3dC6OlUzV9maz6WNtXgNsXXqSWsLggZ5SiVRjnIOuPIscCxpV/8PszvRW2mpsVgKBA==",
++      "license": "MIT",
++      "engines": {
++        "node": "^14.21.3 || >=16"
++      },
++      "funding": {
++        "url": "https://paulmillr.com/funding/"
++      }
++    },
++    "node_modules/@scure/base": {
++      "version": "1.2.6",
++      "resolved": "https://registry.npmjs.org/@scure/base/-/base-1.2.6.tgz",
++      "integrity": "sha512-g/nm5FgUa//MCj1gV09zTJTaM6KBAHqLN907YVQqf7zC49+DcO4B1so4ZX07Ef10Twr6nuqYEH9GEggFXA4Fmg==",
++      "license": "MIT",
++      "funding": {
++        "url": "https://paulmillr.com/funding/"
++      }
++    },
++    "node_modules/@scure/bip32": {
++      "version": "1.7.0",
++      "resolved": "https://registry.npmjs.org/@scure/bip32/-/bip32-1.7.0.tgz",
++      "integrity": "sha512-E4FFX/N3f4B80AKWp5dP6ow+flD1LQZo/w8UnLGYZO674jS6YnYeepycOOksv+vLPSpgN35wgKgy+ybfTb2SMw==",
++      "license": "MIT",
++      "dependencies": {
++        "@noble/curves": "~1.9.0",
++        "@noble/hashes": "~1.8.0",
++        "@scure/base": "~1.2.5"
++      },
++      "funding": {
++        "url": "https://paulmillr.com/funding/"
++      }
++    },
++    "node_modules/@scure/bip39": {
++      "version": "1.6.0",
++      "resolved": "https://registry.npmjs.org/@scure/bip39/-/bip39-1.6.0.tgz",
++      "integrity": "sha512-+lF0BbLiJNwVlev4eKelw1WWLaiKXw7sSl8T6FvBlWkdX+94aGJ4o8XjUdlyhTCjd8c+B3KT3JfS8P0bLRNU6A==",
++      "license": "MIT",
++      "dependencies": {
++        "@noble/hashes": "~1.8.0",
++        "@scure/base": "~1.2.5"
++      },
++      "funding": {
++        "url": "https://paulmillr.com/funding/"
++      }
++    },
+     "node_modules/pg": {
+       "version": "8.23.1",
+       "resolved": "https://registry.npmjs.org/pg/-/pg-8.23.1.tgz",
+diff --git a/package.json b/package.json
+index 62e2f9b..ca3caaa 100644
+--- a/package.json
++++ b/package.json
+@@ -8,13 +8,18 @@
+     "start": "node src/server.js",
+     "dev": "node --watch src/server.js",
+     "smoke": "node scripts/smoke.mjs",
+-    "test": "node --test scripts/*.test.mjs"
++    "test": "node --test scripts/*.test.mjs",
++    "test:chain": "npm --prefix scripts/chain install --no-fund --no-audit && node --test scripts/chain/*.test.mjs"
+   },
+   "engines": {
+     "node": ">=18"
+   },
+   "license": "MIT",
+   "dependencies": {
++    "@noble/curves": "1.9.7",
++    "@noble/hashes": "1.8.2",
++    "@scure/bip32": "1.7.0",
++    "@scure/bip39": "1.6.0",
+     "pg": "^8.23.1"
+   }
+ }
+diff --git a/public/app.js b/public/app.js
+index 58bac46..c805f4a 100644
+--- a/public/app.js
++++ b/public/app.js
+@@ -2505,14 +2505,14 @@ function viewWallet(el, isUpdate) {
+         body = `
+         <div class="card">
+           <h3>Deposit from an external exchange</h3>
+-          <p class="sub">Send USDT from Binance, OKX or any wallet to one of the addresses below, then paste the transaction hash (TxID). The watcher verifies it on the blockchain and your account is credited automatically.</p>
++          <p class="sub">Send USDT from Binance, OKX or any wallet to your address below. It is credited automatically once the network confirms it.</p>
+           <div id="dep-addr-list" class="u9"></div>
+           <div class="muted u44" id="dep-limit-note" ></div>
+-          <div class="field u9" ><label>Which network did you send on?</label><div class="seg" id="dep-asset-seg"></div></div>
++          <div id="dep-manual"><div class="field u9" ><label>Sent on another network? Paste the TxID</label><div class="seg" id="dep-asset-seg"></div></div>
+           <div class="field"><label>Amount you sent (USD)</label><input id="dep-usd" type="number" step="any" inputmode="decimal" placeholder="50" /></div>
+           <div class="field"><label>Transaction hash (TxID)</label><input id="dep-hash" placeholder="paste the full TxID" /><div class="muted u10" >Transfers inside an exchange (by UID or Pay ID) have no TxID \u2014 withdraw on-chain first, then submit the on-chain hash.</div></div>
+           <div class="muted u40" id="dep-crypto-note" ></div>
+-          <button id="btn-deposit" class="btn primary">Submit deposit</button>
++          <button id="btn-deposit" class="btn primary">Submit deposit</button></div>
+           <div id="my-deposits" class="u9"></div>
+         </div>`;
+       } else if (view === 'receive') {
+@@ -3175,7 +3175,18 @@ function renderExternalAddresses() {
+     if (rb) rb.onclick = () => loadCryptoAssets();
+     return;
+   }
+-  list.innerHTML = assets.map((a) => `
++  const nat = assets.filter((a) => a.native);
++  const manual = assets.filter((a) => !a.native);
++  const natCard = nat.length ? `
++    <div class="dep-net dep-mine">
++      <div class="row u55" ><b>Your personal USDT address</b><button class="btn small ghost" data-copy="${nat[0].id}">Copy</button></div>
++      <code class="u56">${esc(nat[0].address)}</code>
++      <div class="net-chips">${nat.map((a) => `<span class="mchip">${esc(a.network)}${a.confirmations ? ` \u2022 ${a.confirmations} confirmations` : ''}</span>`).join('')}</div>
++      <div class="qr-box u12" data-qrbox="${nat[0].id}"></div>
++      <button class="btn small ghost u57" data-qr="${nat[0].id}">\u2b07 Download QR code</button>
++      <div class="muted u10">Works for USDT on ${nat.map((a) => esc(a.network)).join(' and ')} only. This address is yours alone \u2014 no TxID needed. Other coins or networks cannot be recovered.</div>
++    </div>` : '';
++  list.innerHTML = natCard + manual.map((a) => `
+     <div class="dep-net u54" >
+       <div class="row u55" >
+         <b class="u42">USDT \u2022 ${esc(a.network)}</b>
+@@ -3186,7 +3197,8 @@ function renderExternalAddresses() {
+       <button class="btn small ghost u57" data-qr="${a.id}" >\u2b07 Download QR code</button>
+       <div class="muted u10" >${a.auto ? 'Auto-verified on-chain by the watcher' : 'Verified by the operator'}</div>
+     </div>`).join('');
+-  assets.forEach((a) => {
++  const shown = [...(nat.length ? [nat[0]] : []), ...manual];
++  shown.forEach((a) => {
+     const cb = list.querySelector(`[data-copy="${a.id}"]`);
+     if (cb) cb.onclick = async () => {
+       try { await navigator.clipboard.writeText(a.address); toast(`${a.network} address copied`); } catch (_) { toast('Copy failed \u2014 select the address manually', true); }
+@@ -3238,17 +3250,20 @@ async function loadCryptoAssets() {
+     S.usdUgx = r.usdUgx;
+     renderExternalAddresses();
+     const lim = $('#dep-limit-note');
+-    if (lim && r.depositLimitUgx != null) {
++    if (lim && r.depositLimitUgx != null && (r.assets || []).some((x) => !x.native)) {
+       lim.textContent = `Daily deposit limit at your verification level: ${fmt(r.depositLimitUgx)} UGX — used today: ${fmt(r.depositUsedUgx || 0)} UGX. Verify your ID to raise it.`;
+     }
+     const seg = $('#dep-asset-seg');
+     if (!seg) return;
+-    if (!S.cryptoAssets.length) {
+-      seg.innerHTML = '<span class="muted">No crypto assets accepted yet</span>';
++    const manualAssets = S.cryptoAssets.filter((a) => !a.native);
++    const manualBox = $('#dep-manual');
++    if (manualBox) manualBox.classList.toggle('hidden', !manualAssets.length);
++    if (!manualAssets.length) {
++      if (!S.cryptoAssets.length) seg.innerHTML = '<span class="muted">No crypto assets accepted yet</span>';
+       return;
+     }
+-    if (!S.depAsset || !S.cryptoAssets.some((a) => a.id === S.depAsset)) S.depAsset = S.cryptoAssets[0].id;
+-    seg.innerHTML = S.cryptoAssets.map((a) => `<button data-asset="${a.id}" class="${a.id === S.depAsset ? 'active' : ''}">${a.id.replace('USDT-', 'USDT ')}</button>`).join('');
++    if (!S.depAsset || !manualAssets.some((a) => a.id === S.depAsset)) S.depAsset = manualAssets[0].id;
++    seg.innerHTML = manualAssets.map((a) => `<button data-asset="${a.id}" class="${a.id === S.depAsset ? 'active' : ''}">${a.id.replace('USDT-', 'USDT ')}</button>`).join('');
+     seg.querySelectorAll('[data-asset]').forEach((b) => {
+       b.onclick = () => { S.depAsset = b.dataset.asset; loadCryptoAssets(); };
+     });
+@@ -3615,6 +3630,7 @@ async function admMoney(pane) {
+       <div class="row u12"><span>Deposits</span><button id="btn-dep-switch" class="btn small ghost">&hellip;</button></div>
+       <div class="row u12"><span>Withdrawals</span><button id="btn-wd-switch" class="btn small ghost">&hellip;</button></div>
+       <div id="payout-cap" class="muted u62"></div></div>
++    <div class="card"><h3>AGROTRADE wallet</h3><div id="admin-wallet"><p class="muted">Loading&hellip;</p></div></div>
+     <div class="card"><h3>&#8383; Crypto deposit wallets</h3><p class="sub">Receiving addresses for BNB Chain (BEP20), X Layer and Solana are pinned by environment variables - users send USDT here and submit the TxID; you verify and approve each deposit below.</p><div id="admin-wallets"></div><button id="btn-save-wallets" class="btn primary u12">Save addresses</button><div id="autopay-status" class="muted u44"></div></div>
+     <div class="card"><h3>Pending deposits</h3><div id="admin-deposits"></div></div>
+     <div class="card"><h3>Pending withdrawals</h3><div id="admin-withdrawals"></div></div>`;
+@@ -3628,8 +3644,9 @@ async function admMoney(pane) {
+     if (pc) pc.textContent = `Payout cap: ${fmt(r.payoutCapUgx)} UGX/day - paid today: ${fmt(r.paidTodayUgx)} UGX${r.totpRequired ? ' - admin 2FA on' : ''}`;
+     const ap = $('#autopay-status');
+     if (ap) setHtml(ap, r.autopay?.configured
+-      ? `${ic('bolt')} Binance auto-pay: connected - you can submit crypto payouts from pending withdrawals`
+-      : 'Binance auto-pay: not connected - set BINANCE_API_KEY and BINANCE_API_SECRET on the server to submit payouts automatically (payouts stay manual until then)');
++      ? `${ic('bolt')} Auto-pay: ${esc(r.autopay.exchange || 'connected')} - pay crypto withdrawals straight from pending requests`
++      : 'Auto-pay: not connected - set AGRO_HOT_EVM_KEY (AGROTRADE wallet) on the server to pay withdrawals automatically (payouts stay manual until then)');
++    loadAdminWallet();
+   } catch (e) { /* watchtower fetch failed */ }
+   const dsw = $('#btn-dep-switch');
+   if (dsw) dsw.onclick = async () => { try { const r = await api('admin/money-flags', 'POST', { depositsPaused: !(S.moneyFlags && S.moneyFlags.depositsPaused) }); S.moneyFlags = r.moneyFlags; toast(r.moneyFlags.depositsPaused ? 'Deposits paused' : 'Deposits open'); renderTab('admin', true); } catch (e) { toast(e.message, true); } };
+@@ -3678,7 +3695,7 @@ async function admMoney(pane) {
+         <div class="row"><b>${esc(x.username)}</b><span>${x.method === 'crypto' ? `&#8383; ${x.asset} - $${x.amountUsd} (net ${fmt(x.netUgx)} UGX after fee) &rarr; <code class="u40">${esc(x.address)}</code>` : `${fmt(x.amount)} UGX &rarr; ${esc(x.phone)}`}</span></div>
+         ${x.method === 'crypto' ? `<div class="row muted u40"><span>Send ${x.amountUsd} USD in ${x.asset} to this address, then paste the payout TxID when approving.</span></div>` : ''}
+         <div class="row u12">
+-          ${x.method === 'crypto' && S.autopay?.configured ? `<button class="btn small" data-autopay-wd="${x.id}">${ic('bolt')} Auto-pay via Binance</button>` : ''}
++          ${x.method === 'crypto' && S.autopay?.configured ? `<button class="btn small" data-autopay-wd="${x.id}">${ic('bolt')} ${x.payout ? `Payout ${esc(x.payout.state)}` : `Pay via ${esc(S.autopay.exchange || 'exchange')}`}</button>` : ''}
+           <button class="btn small primary" data-pay-wd="${x.id}">${ic('check')} Paid &amp; approve</button>
+           <button class="btn small sell" data-reject-wd="${x.id}">${ic('x')} Reject</button>
+         </div>
+@@ -3796,8 +3813,23 @@ async function reviewDeposit(id, approve) {
+   catch (e) { toast(e.message, true); }
+ }
+ 
++async function loadAdminWallet() {
++  const box = $('#admin-wallet');
++  if (!box) return;
++  try {
++    const r = await adminApi('admin/wallet');
++    if (!r.configured) { setHtml(box, '<p class="muted">Native wallets are off. Set <code>AGRO_EVM_XPUB</code> (deposit addresses) and <code>AGRO_HOT_EVM_KEY</code> (payouts) on the server.</p>'); return; }
++    const row = (x) => `<div class="row u12"><b>${esc(assetNetwork(x.asset))}</b><span>${x.hot ? (x.hot.error ? `<span class="red">${esc(x.hot.error)}</span>` : `$${fmt(x.hot.tokenUsd)} USDT • ${x.hot.native.toFixed(4)} ${esc(x.hot.nativeSymbol)} gas`) : 'deposits only'}${x.scan && x.scan.error ? ` • <span class="red">scan: ${esc(x.scan.error.slice(0, 40))}</span>` : ''}</span></div>`;
++    setHtml(box, `
++      <div class="muted u11">Hot wallet ${r.hotAddress ? `<code class="u40">${esc(r.hotAddress)}</code>` : '(deposits only)'} • limits $${fmt(r.limits.perTxUsd)} per payout, $${fmt(r.limits.dailyUsd)} per day • sent today $${fmt(r.sentTodayUsd)}</div>
++      ${r.assets.map(row).join('')}
++      <div class="muted u11">${r.addressesIssued} user addresses issued${r.held ? ` • <b>${r.held} deposits held</b> while deposits are paused` : ''}${r.dust.length ? ` • ${r.dust.length} dust deposits not credited` : ''}</div>
++      ${r.inFlight.map((f) => `<div class="row u12"><span>${esc(f.id)} • $${fmt(f.usd)}</span><span class="badge ${f.state === 'failed' ? 'rejected' : 'pending'}">${esc(f.state)}</span></div>`).join('')}`);
++  } catch (e) { setHtml(box, `<p class="muted">${esc(e.message)}</p>`); }
++}
++
+ async function autoPayWithdrawal(id) {
+-  try { const r = await adminApi(`admin/withdrawals/${id}/autopay`, 'POST', {}); toast(r.awaitingSecondAdmin ? 'Recorded — a second admin must confirm this payout' : 'Submitted to Binance' + (r.withdrawal.txId ? ' — tx recorded, verify then approve' : ' — confirm it arrived, then approve')); renderTab('admin', true); }
++  try { const r = await adminApi(`admin/withdrawals/${id}/autopay`, 'POST', {}); toast(r.awaitingSecondAdmin ? 'Recorded — a second admin must confirm this payout' : (r.withdrawal.payout ? 'Signed and sent — settles automatically when confirmed' : 'Submitted') + (r.withdrawal.txId ? ' — tx recorded, verify then approve' : ' — confirm it arrived, then approve')); renderTab('admin', true); }
+   catch (e) { toast(e.message, true); }
+ }
+ 
+diff --git a/public/styles.css b/public/styles.css
+index 5dcab2b..ae435e9 100644
+--- a/public/styles.css
++++ b/public/styles.css
+@@ -931,3 +931,7 @@ body.chart-fs { overflow: hidden; }
+ .adm-user { cursor: pointer; border-radius: 10px; }
+ .adm-user:hover { background: color-mix(in srgb, var(--green) 7%, transparent); }
+ .adm-detail { border-left: 2px solid var(--line); padding: 6px 0 6px 12px; margin: 6px 0 10px 4px; }
++
++/* native wallet deposit card */
++.dep-mine { padding: 14px; background: var(--active-bg); border: 1px solid var(--green); border-radius: 14px; box-shadow: var(--glow); }
++.net-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+diff --git a/scripts/chain/helpers/evmchain.mjs b/scripts/chain/helpers/evmchain.mjs
+new file mode 100644
+index 0000000..05dd4cd
+--- /dev/null
++++ b/scripts/chain/helpers/evmchain.mjs
+@@ -0,0 +1,42 @@
++// Test helper: a real local EVM chain (ganache) with a real ERC-20 contract compiled by solc.
++import { createRequire } from 'node:module';
++const require = createRequire(import.meta.url);
++const ganache = require('ganache');
++const solc = require('solc');
++const { ethers } = require('ethers');
++
++const SRC = `// SPDX-License-Identifier: MIT
++pragma solidity ^0.8.20;
++contract TestUSDT {
++  string public name = "Test USDT"; string public symbol = "USDT"; uint8 public decimals;
++  mapping(address => uint256) public balanceOf; uint256 public totalSupply;
++  event Transfer(address indexed from, address indexed to, uint256 value);
++  constructor(uint8 d, uint256 supply) { decimals = d; balanceOf[msg.sender] = supply; totalSupply = supply; emit Transfer(address(0), msg.sender, supply); }
++  function transfer(address to, uint256 v) external returns (bool) {
++    require(balanceOf[msg.sender] >= v, "balance"); balanceOf[msg.sender] -= v; balanceOf[to] += v; emit Transfer(msg.sender, to, v); return true;
++  }
++}`;
++
++export function compileToken() {
++  const out = JSON.parse(solc.compile(JSON.stringify({
++    language: 'Solidity', sources: { 'T.sol': { content: SRC } },
++    settings: { outputSelection: { '*': { '*': ['abi', 'evm.bytecode.object'] } } },
++  })));
++  if (out.errors && out.errors.some((e) => e.severity === 'error')) throw new Error(out.errors.map((e) => e.formattedMessage).join('\n'));
++  const c = out.contracts['T.sol'].TestUSDT;
++  return { abi: c.abi, bytecode: '0x' + c.evm.bytecode.object };
++}
++
++export async function startChain({ port, chainId = 1337, decimals = 18 }) {
++  const server = ganache.server({ chain: { chainId, networkId: chainId }, logging: { quiet: true }, wallet: { totalAccounts: 4, defaultBalance: 1000 } });
++  await server.listen(port);
++  const url = `http://127.0.0.1:${port}`;
++  const provider = new ethers.JsonRpcProvider(url, undefined, { staticNetwork: true });
++  const deployer = new ethers.NonceManager(await provider.getSigner(0));
++  const { abi, bytecode } = compileToken();
++  const factory = new ethers.ContractFactory(abi, bytecode, deployer);
++  const token = await factory.deploy(decimals, ethers.parseUnits('1000000', decimals));
++  await token.waitForDeployment();
++  const mine = async (n = 1) => { for (let i = 0; i < n; i++) await provider.send('evm_mine', []); };
++  return { server, url, provider, deployer, token, tokenAddress: await token.getAddress(), decimals, chainId, mine, stop: () => server.close() };
++}
+diff --git a/scripts/chain/package.json b/scripts/chain/package.json
+new file mode 100644
+index 0000000..16d569e
+--- /dev/null
++++ b/scripts/chain/package.json
+@@ -0,0 +1,11 @@
++{
++  "name": "agrotrade-chain-tests",
++  "private": true,
++  "description": "Test-only tooling: a local EVM chain (ganache), a Solidity compiler and ethers (reference implementation for cross-checks). Kept out of the production package.json on purpose.",
++  "type": "module",
++  "devDependencies": {
++    "ethers": "6.17.0",
++    "ganache": "7.9.2",
++    "solc": "0.8.26"
++  }
++}
+diff --git a/scripts/chain/wallet-chain.test.mjs b/scripts/chain/wallet-chain.test.mjs
+new file mode 100644
+index 0000000..68b1817
+--- /dev/null
++++ b/scripts/chain/wallet-chain.test.mjs
+@@ -0,0 +1,155 @@
++// The native wallet against a REAL EVM chain (ganache) and a REAL ERC-20 contract.
++import { test, after } from 'node:test';
++import assert from 'node:assert/strict';
++import { createRequire } from 'node:module';
++import { ethers } from 'ethers';
++import { startChain } from './helpers/evmchain.mjs';
++const require = createRequire(import.meta.url);
++const { NativeWallet } = require('../../src/wallet/index.js');
++
++const MNEMONIC = 'test test test test test test test test test test test junk';
++const account = ethers.HDNodeWallet.fromPhrase(MNEMONIC, undefined, "m/44'/60'/0'/0");
++const HOT = ethers.Wallet.createRandom();
++const ASSET = 'USDT-BEP20';
++
++const chain = await startChain({ port: 8599, chainId: 1337, decimals: 18 });
++after(() => chain.stop());
++const wallet = new NativeWallet({
++  xpub: account.neuter().extendedKey, hotKey: HOT.privateKey,
++  chains: { [ASSET]: { chainId: 1337, rpc: chain.url, decimals: 18, contracts: [chain.tokenAddress], payContract: chain.tokenAddress, confirmations: 3, nativeSymbol: 'BNB', maxGas: 120000 } },
++});
++const units = (usd) => ethers.parseUnits(String(usd), 18);
++
++test('wallet derives the same addresses the offline seed controls', () => {
++  assert.equal(wallet.depositAddress(0), account.deriveChild(0).address);
++  assert.equal(wallet.depositAddress(5), account.deriveChild(5).address);
++  assert.equal(wallet.hotAddress, HOT.address);
++});
++
++test('deposit scanner finds only confirmed transfers to watched addresses, exactly once', async () => {
++  const a0 = wallet.depositAddress(0), a1 = wallet.depositAddress(1), a2 = wallet.depositAddress(2);
++  const watched = [a0.toLowerCase(), a1.toLowerCase(), a2.toLowerCase()];
++  // first run only fixes the cursor: history before activation is ignored
++  await (await chain.token.transfer(a0, units(7))).wait();
++  await chain.mine(4);
++  const init = await wallet.scanDeposits(ASSET, null, watched);
++  assert.deepEqual(init.transfers, []);
++  let cursor = init.next;
++
++  await (await chain.token.transfer(a0, units('25.5'))).wait();
++  await (await chain.token.transfer(a2, units(100))).wait();
++  await (await chain.token.transfer(ethers.Wallet.createRandom().address, units(999))).wait();   // someone else
++  await (await chain.token.transfer(a1, units('0.019'))).wait();                                  // dust
++  // Only transfers buried under >= 3 blocks may be reported; the newest ones must wait.
++  let r = await wallet.scanDeposits(ASSET, cursor, watched);
++  assert.ok(r.transfers.every((x) => x.blockNumber <= r.safe), 'nothing newer than the safe head is reported');
++  assert.ok(!r.transfers.some((x) => x.usd === 0.01), 'the newest (dust) transfer is still unconfirmed');
++  const first = r.transfers;
++  cursor = r.next;
++  await chain.mine(5);
++  r = await wallet.scanDeposits(ASSET, cursor, watched);
++  const all = [...first, ...r.transfers];
++  assert.deepEqual(all.map((x) => [x.to, x.usd]).sort(), [[a0.toLowerCase(), 25.5], [a1.toLowerCase(), 0.01], [a2.toLowerCase(), 100]].sort());
++  assert.equal(new Set(all.map((x) => x.txHash + ':' + x.logIndex)).size, all.length, 'no duplicates across scans');
++  assert.ok(all.every((x) => /^0x[0-9a-f]{64}$/.test(x.txHash) && Number.isInteger(x.logIndex)));
++  cursor = r.next;
++  await chain.mine(4);
++  r = await wallet.scanDeposits(ASSET, cursor, watched);
++  assert.equal(r.transfers.length, 0, 'a transfer is never reported twice');
++});
++
++test('scanner copes with small block ranges (chunking) without losing or duplicating transfers', async () => {
++  const a3 = wallet.depositAddress(3);
++  const w = [a3.toLowerCase()];
++  const start = (await wallet.scanDeposits(ASSET, null, w)).next;
++  for (let i = 0; i < 4; i++) { await (await chain.token.transfer(a3, units(10 + i))).wait(); await chain.mine(1); }
++  await chain.mine(5);
++  let cursor = start, found = [];
++  for (let i = 0; i < 40 && found.length < 4; i++) {
++    const r = await wallet.scanDeposits(ASSET, cursor, w, 2);   // 2-block windows
++    found.push(...r.transfers); cursor = r.next;
++  }
++  assert.deepEqual(found.map((t) => t.usd).sort((x, y) => x - y), [10, 11, 12, 13]);
++  assert.equal(new Set(found.map((t) => t.txHash + ':' + t.logIndex)).size, 4);
++});
++
++test('hot wallet pays out: write-ahead signing, broadcast, confirmation tracking', async () => {
++  await (await chain.token.transfer(HOT.address, units(500))).wait();
++  await (await chain.deployer.sendTransaction({ to: HOT.address, value: ethers.parseEther('1') })).wait();
++  const dest = ethers.Wallet.createRandom().address;
++  const before = await chain.token.balanceOf(HOT.address);
++
++  const p = await wallet.preparePayout(ASSET, dest, 12.34);
++  assert.equal(p.units, units('12.34').toString());
++  assert.equal(ethers.Transaction.from(p.raw).to, chain.tokenAddress, 'goes to the token contract, not the user');
++  assert.equal(ethers.Transaction.from(p.raw).from, HOT.address);
++  // nothing has happened on-chain yet (so a crash right here cannot lose or duplicate money)
++  assert.equal((await wallet.txStatus(ASSET, p.hash)).state, 'unknown');
++  assert.equal(await chain.token.balanceOf(dest), 0n);
++
++  const b = await wallet.broadcast(ASSET, p.raw, p.hash);
++  assert.equal(b.ok, true);
++  assert.equal(b.hash.toLowerCase(), p.hash.toLowerCase());
++  const s1 = await wallet.txStatus(ASSET, p.hash);
++  assert.ok(['confirming'].includes(s1.state), `mined but under-confirmed, got ${s1.state}`);
++  await chain.mine(4);
++  assert.equal((await wallet.txStatus(ASSET, p.hash)).state, 'confirmed');
++  assert.equal(await chain.token.balanceOf(dest), units('12.34'));
++  assert.equal(before - (await chain.token.balanceOf(HOT.address)), units('12.34'));
++
++  // crash recovery: asking to rebroadcast the same payout must be a no-op once the chain knows it
++  const again = await wallet.broadcastIfAbsent(ASSET, p.raw, p.hash);
++  assert.equal(again.ok, true);
++  assert.equal(again.duplicate, true);
++  assert.equal(await chain.token.balanceOf(dest), units('12.34'), 'still paid exactly once');
++});
++
++test('payouts refuse unsafe requests before signing anything', async () => {
++  const dest = ethers.Wallet.createRandom().address;
++  await assert.rejects(() => wallet.preparePayout(ASSET, dest, 1_000_000), /balance too low/i);
++  await assert.rejects(() => wallet.preparePayout(ASSET, '0x123', 5), /invalid destination/i);
++  await assert.rejects(() => wallet.preparePayout(ASSET, dest, 0), /positive|invalid/i);
++  await assert.rejects(() => wallet.preparePayout(ASSET, dest, -5), /invalid/i);
++  const broke = new NativeWallet({ hotKey: ethers.Wallet.createRandom().privateKey, chains: wallet.chains });
++  await assert.rejects(() => broke.preparePayout(ASSET, dest, 5), /balance too low/i);
++  const noGas = ethers.Wallet.createRandom();
++  await (await chain.token.transfer(noGas.address, units(50))).wait();
++  const gasless = new NativeWallet({ hotKey: noGas.privateKey, chains: wallet.chains });
++  await assert.rejects(() => gasless.preparePayout(ASSET, dest, 5), /out of BNB|would fail/i);
++});
++
++test('consecutive payouts use increasing nonces when the caller tracks them', async () => {
++  const dest = ethers.Wallet.createRandom().address;
++  const p1 = await wallet.preparePayout(ASSET, dest, 1);
++  await wallet.broadcast(ASSET, p1.raw, p1.hash);
++  const p2 = await wallet.preparePayout(ASSET, dest, 2, p1.nonce + 1);
++  assert.equal(p2.nonce, p1.nonce + 1);
++  await wallet.broadcast(ASSET, p2.raw, p2.hash);
++  await chain.mine(4);
++  assert.equal(await chain.token.balanceOf(dest), units(3));
++});
++
++test('operator sweep: deposits move from user addresses to cold storage (dry run first), gas topped up automatically', async () => {
++  const W = require('../../src/wallet/sweep.js');
++  const { loadXpub, deriveEvmAddress } = require('../../src/wallet/hdkey.js');
++  const mnemonic = W.newMnemonic();
++  const xk = loadXpub(W.accountXpub(mnemonic));
++  const cfg = wallet.chains[ASSET];
++  const cold = ethers.Wallet.createRandom().address;
++  const gasKey = ethers.Wallet.createRandom();
++  await (await chain.deployer.sendTransaction({ to: gasKey.address, value: ethers.parseEther('3') })).wait();
++  // the key the tool derives from the seed controls exactly the address the server hands to users
++  for (const i of [0, 1, 2]) assert.equal(evmAddr(W.privateKeyAt(mnemonic, i)), deriveEvmAddress(xk, i));
++  await (await chain.token.transfer(deriveEvmAddress(xk, 0), units(30))).wait();
++  await (await chain.token.transfer(deriveEvmAddress(xk, 2), units(70))).wait();
++  await (await chain.token.transfer(deriveEvmAddress(xk, 1), units(1))).wait();      // below the minimum
++  const dry = await W.sweepDeposits({ cfg, mnemonic, from: 0, to: 4, cold, dryRun: true, minUsd: 5 });
++  assert.deepEqual(dry.map((r) => [r.index, r.usd, r.swept]), [[0, 30, false], [2, 70, false]]);
++  assert.equal(await chain.token.balanceOf(cold), 0n, 'a dry run moves nothing');
++  await assert.rejects(() => W.sweepDeposits({ cfg, mnemonic, from: 0, to: 4, cold, dryRun: false, minUsd: 5 }), /no gas/i);
++  const done = await W.sweepDeposits({ cfg, mnemonic, from: 0, to: 4, cold, gasKey: gasKey.privateKey, dryRun: false, minUsd: 5 });
++  assert.equal(done.filter((r) => r.swept).length, 2);
++  assert.equal(await chain.token.balanceOf(cold), units(100));
++  assert.equal(await chain.token.balanceOf(deriveEvmAddress(xk, 1)), units(1), 'sub-minimum balance untouched');
++});
++function evmAddr(priv) { return new ethers.Wallet(priv).address; }
+diff --git a/scripts/chain/wallet-engine.test.mjs b/scripts/chain/wallet-engine.test.mjs
+new file mode 100644
+index 0000000..44247bf
+--- /dev/null
++++ b/scripts/chain/wallet-engine.test.mjs
+@@ -0,0 +1,187 @@
++// End-to-end: engine + native wallet + a real local EVM chain + a real ERC-20.
++import { test, after } from 'node:test';
++import assert from 'node:assert/strict';
++import { createRequire } from 'node:module';
++import { mkdtempSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { ethers } from 'ethers';
++import { startChain } from './helpers/evmchain.mjs';
++
++process.env.AGROTRADE_STATE = join(mkdtempSync(join(tmpdir(), 'agro-we-')), 'state.json');
++process.env.AGRO_CRYPTO_OFFLINE = '1';          // the test drives the scanner/monitor by hand
++process.env.AGRO_HOT_MAX_TX_USD = '300';
++process.env.AGRO_HOT_DAILY_USD = '500';
++const require = createRequire(import.meta.url);
++const { Engine } = require('../../src/engine.js');
++const { NativeWallet } = require('../../src/wallet/index.js');
++
++const account = ethers.HDNodeWallet.fromPhrase('test test test test test test test test test test test junk', undefined, "m/44'/60'/0'/0");
++const HOT = ethers.Wallet.createRandom();
++const ASSET = 'USDT-BEP20';
++const chain = await startChain({ port: 8610, chainId: 1337, decimals: 18 });
++after(() => chain.stop());
++const nw = new NativeWallet({
++  xpub: account.neuter().extendedKey, hotKey: HOT.privateKey,
++  chains: { [ASSET]: { chainId: 1337, rpc: chain.url, decimals: 18, contracts: [chain.tokenAddress], payContract: chain.tokenAddress, confirmations: 2, nativeSymbol: 'BNB', maxGas: 120000 } },
++});
++const U = (x) => ethers.parseUnits(String(x), 18);
++const quiet = async (fn) => { const l = console.log, e = console.error; console.log = () => {}; console.error = () => {}; try { return await fn(); } finally { console.log = l; console.error = e; } };
++
++const eng = new Engine();
++eng._nw = nw;
++const mkUser = (name) => { const u = { id: 'usr_' + name, username: name, role: 'user', balance: 0, lockedMargin: 0, createdAt: Date.now(), txs: [], kycLevel: 0, phraseHashes: ['x'], positions: [] }; eng.state.users[u.id] = u; return u; };
++const alice = mkUser('alice'), bob = mkUser('bob');
++const admin = { id: 'usr_admin', username: 'admin', role: 'admin' };
++let tick = 1_000_000;
++const scan = async () => { tick += 20_000; await quiet(() => eng.processWalletDeposits(tick)); };
++const pay = async () => { tick += 20_000; await quiet(() => eng.processWalletPayouts(tick)); };
++const newWd = (user, usd) => {
++  const rate = eng.usdUgxRate(), amount = usd * rate, fee = amount * 0.01;
++  const w = { id: 'wd_' + Math.random().toString(36).slice(2, 8), userId: user.id, username: user.username, method: 'crypto', asset: ASSET, address: ethers.Wallet.createRandom().address, amountUsd: usd, amount, feeUgx: fee, netUgx: amount - fee, status: 'pending', createdAt: Date.now() };
++  eng.state.withdrawals.unshift(w); return w;
++};
++
++test('every user gets one stable personal address, derived from the xpub', () => {
++  const a = eng.walletDepositInfo(alice), b = eng.walletDepositInfo(bob);
++  assert.notEqual(a.address, b.address);
++  assert.equal(a.address, account.deriveChild(a.index).address);
++  assert.equal(eng.walletDepositInfo(alice).address, a.address, 'stable on repeat calls');
++  assert.equal(eng.walletDepositInfo({ id: 'd', demo: true, username: 'd' }), null, 'demo accounts get none');
++});
++
++test('deposits to a personal address are credited automatically, exactly once', async () => {
++  const a = eng.walletDepositInfo(alice).address, b = eng.walletDepositInfo(bob).address;
++  await scan();                                              // first run fixes the cursor
++  await (await chain.token.transfer(a, U('40.5'))).wait();
++  await (await chain.token.transfer(b, U(10))).wait();
++  await (await chain.token.transfer(ethers.Wallet.createRandom().address, U(777))).wait();
++  await chain.mine(4);
++  await scan(); await scan(); await scan();
++  const rate = eng.usdUgxRate();
++  assert.equal(alice.balance, Math.round(40.5 * rate * 100) / 100);
++  assert.equal(bob.balance, Math.round(10 * rate * 100) / 100);
++  const deps = eng.state.deposits.filter((d) => d.userId === alice.id);
++  assert.equal(deps.length, 1); assert.equal(deps[0].native, true); assert.equal(deps[0].status, 'approved');
++  await chain.mine(3); await scan(); await scan();
++  assert.equal(eng.state.deposits.filter((d) => d.userId === alice.id).length, 1, 'never credited twice');
++});
++
++test('dust is not credited; deposits are held (not lost) while paused, then released', async () => {
++  const a = eng.walletDepositInfo(alice).address;
++  const before = alice.balance;
++  await (await chain.token.transfer(a, U('0.5'))).wait();
++  await chain.mine(3); await scan(); await scan();
++  assert.equal(alice.balance, before, 'below the minimum: not credited');
++  assert.equal(eng.state.wallet.dust.length, 1);
++
++  eng.state.moneyFlags = { ...(eng.state.moneyFlags || {}), depositsPaused: true };
++  await (await chain.token.transfer(a, U(25))).wait();
++  await chain.mine(3); await scan(); await scan();
++  assert.equal(alice.balance, before, 'held while paused');
++  assert.equal(eng.state.wallet.held.length, 1);
++  eng.state.moneyFlags.depositsPaused = false;
++  await scan();
++  assert.equal(alice.balance, Math.round((before + 25 * eng.usdUgxRate()) * 100) / 100, 'released after the pause');
++  assert.equal(eng.state.wallet.held.length, 0);
++});
++
++test('payout: admin approval signs, broadcasts, and settles automatically after confirmation', async () => {
++  await (await chain.token.transfer(HOT.address, U(1000))).wait();
++  await (await chain.deployer.sendTransaction({ to: HOT.address, value: ethers.parseEther('2') })).wait();
++  eng.state.treasury.balanceUgx = 1e9;
++  const bal0 = alice.balance;
++  const w = newWd(alice, 100); alice.balance -= w.amount;
++  const r = await quiet(() => eng.autoPayCryptoWithdrawal(admin, w.id));
++  assert.equal(r.ok, true, r.error);
++  assert.equal(w.payout.state, 'sent');
++  assert.equal(w.status, 'pending', 'not settled until the chain confirms');
++  const expectUsd = Math.round(100 * (w.netUgx / w.amount) * 100) / 100;
++  assert.equal(await chain.token.balanceOf(w.address), U(expectUsd), 'the user receives the amount net of the fee');
++  await pay();                                                // still confirming -> nothing yet
++  assert.equal(w.status, 'pending');
++  await chain.mine(4); await pay();
++  assert.equal(w.status, 'paid'); assert.equal(w.payout.state, 'confirmed');
++  assert.ok(Math.abs(eng.state.treasury.balanceUgx - (1e9 - w.netUgx)) < 0.01, 'treasury debited by the net amount');
++  assert.ok(alice.txs.some((t) => t.type === 'withdraw'), 'user history shows the payout');
++  assert.ok(Math.abs(alice.balance - (bal0 - w.amount)) < 0.01);
++  // an admin cannot also approve it by hand (that would double-debit the treasury)
++  assert.equal(await chain.token.balanceOf(w.address), U(expectUsd), 'paid exactly once');
++});
++
++test('crash between signing and broadcasting: recovery sends the same transaction, paid once', async () => {
++  const w = newWd(bob, 50); bob.balance -= w.amount;
++  const real = nw.broadcast.bind(nw);
++  nw.broadcast = async () => ({ ok: false, error: 'connection reset' });      // the process "dies" before the node hears of it
++  const r = await quiet(() => eng.autoPayCryptoWithdrawal(admin, w.id));
++  nw.broadcast = real;
++  assert.equal(w.payout.state, 'signed', 'the signed tx is already durable');
++  assert.equal(await chain.token.balanceOf(w.address), 0n, 'nothing has been sent yet');
++  const hash = w.payout.hash, nonce = w.payout.nonce;
++  await pay();                                                // recovery loop re-sends the identical tx
++  assert.equal(w.payout.state, 'sent');
++  assert.equal(w.payout.hash, hash); assert.equal(w.payout.nonce, nonce);
++  await chain.mine(4); await pay();
++  assert.equal(w.status, 'paid');
++  const expectUsd = Math.round(50 * (w.netUgx / w.amount) * 100) / 100;
++  assert.equal(await chain.token.balanceOf(w.address), U(expectUsd), 'paid exactly once');
++  await pay(); await pay();
++  assert.equal(await chain.token.balanceOf(w.address), U(expectUsd), 'and still once after more cycles');
++});
++
++test('limits and switches: per-payout cap, daily cap, pause, treasury, double-click', async () => {
++  const big = newWd(bob, 400);
++  let r = await quiet(() => eng.autoPayCryptoWithdrawal(admin, big.id));
++  assert.match(r.error, /limit of \$300/); assert.equal(big.payout, undefined);
++
++  const ok1 = newWd(bob, 280), ok2 = newWd(bob, 280);
++  r = await quiet(() => eng.autoPayCryptoWithdrawal(admin, ok1.id));
++  assert.equal(r.ok, true, r.error);                          // 100 + 50 + 278 already sent today ≈ 430 of 500
++  r = await quiet(() => eng.autoPayCryptoWithdrawal(admin, ok2.id));
++  assert.match(r.error, /Daily hot-wallet limit/);
++
++  const dbl = await quiet(() => eng.autoPayCryptoWithdrawal(admin, ok1.id));
++  assert.match(dbl.error, /already (signed|sent)/, 'a second click cannot start a second payout');
++
++  eng.state.moneyFlags.withdrawalsPaused = true;
++  const w3 = newWd(bob, 10);
++  r = await quiet(() => eng.autoPayCryptoWithdrawal(admin, w3.id));
++  assert.match(r.error, /paused/i);
++  eng.state.moneyFlags.withdrawalsPaused = false;
++
++  eng.state.treasury.balanceUgx = 1;
++  r = await quiet(() => eng.autoPayCryptoWithdrawal(admin, w3.id));
++  assert.match(r.error, /Treasury/);
++});
++
++test('a reverted/never-funded payout is surfaced, not silently settled', async () => {
++  eng.state.treasury.balanceUgx = 1e9;
++  const poor = new NativeWallet({ xpub: account.neuter().extendedKey, hotKey: ethers.Wallet.createRandom().privateKey, chains: nw.chains });
++  const keep = eng._nw; eng._nw = poor;
++  const w = newWd(bob, 20);
++  const r = await quiet(() => eng.autoPayCryptoWithdrawal(admin, w.id));
++  eng._nw = keep;
++  assert.ok(r.error && /balance too low|out of BNB/i.test(r.error), r.error);
++  assert.equal(w.payout, undefined); assert.equal(w.status, 'pending');
++});
++
++test('the audit trail recorded every step of the money path', () => {
++  const actions = new Set(eng.state.auditLog.map((a) => a.action));
++  for (const a of ['wallet_address_assigned', 'wallet_deposit', 'wallet_dust', 'wallet_deposit_held', 'wallet_payout_signed', 'wallet_payout_sent', 'withdrawal_paid']) assert.ok(actions.has(a), a);
++});
++
++test('users never see who approved a payout, the nonce or the raw transaction (real API route)', async () => {
++  const { Api } = require('../../src/api.js');
++  const api = new Api(eng);
++  api.userFromToken = () => bob;                       // authenticate as bob without the login ceremony
++  const r = await api.handle({ method: 'GET', url: new URL('http://x/api/withdrawals'), headers: {}, socket: { remoteAddress: '127.0.0.1' } }, null, {});
++  assert.equal(r.status, 200, JSON.stringify(r.json).slice(0, 120));
++  const withPayout = r.json.withdrawals.filter((w) => w.payout);
++  assert.ok(withPayout.length >= 1, 'bob has payouts');
++  for (const w of withPayout) {
++    assert.deepEqual(Object.keys(w.payout), ['state']);
++    assert.equal(w.autopayApprovals, undefined);
++  }
++  const text = JSON.stringify(r.json);
++  assert.ok(!text.includes('"raw"') && !text.includes('"nonce"') && !text.includes('"by"'), 'no signing internals in the response');
++});
+diff --git a/scripts/chain/wallet.test.mjs b/scripts/chain/wallet.test.mjs
+new file mode 100644
+index 0000000..f83ef2f
+--- /dev/null
++++ b/scripts/chain/wallet.test.mjs
+@@ -0,0 +1,58 @@
++// Native wallet primitives, cross-checked byte-for-byte against `ethers`.
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { createRequire } from 'node:module';
++import { ethers } from 'ethers';
++const require = createRequire(import.meta.url);
++const evm = require('../../src/wallet/evm.js');
++const { loadXpub, deriveEvmAddress } = require('../../src/wallet/hdkey.js');
++
++const PRIV = '0x' + '4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318';
++
++test('address from private key matches ethers', () => {
++  assert.equal(evm.addressFromPrivateKey(PRIV), new ethers.Wallet(PRIV).address);
++  assert.equal(evm.addressFromPrivateKey('0x' + '11'.repeat(32)), new ethers.Wallet('0x' + '11'.repeat(32)).address);
++});
++
++test('legacy EIP-155 transaction serialisation and signature match ethers', async () => {
++  const to = '0x55d398326f99059fF775485246999027B3197955';
++  const data = evm.erc20TransferData('0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A', 12_345_678_000_000_000_000n);
++  for (const chainId of [56, 196, 1337]) {
++    for (const nonce of [0, 1, 255, 70000]) {
++      const mine = evm.signLegacyTx({ chainId, nonce, gasPrice: 3_000_000_000n, gasLimit: 65_000, to, value: 0, data }, PRIV);
++      const w = new ethers.Wallet(PRIV);
++      const tx = ethers.Transaction.from({ type: 0, chainId, nonce, gasPrice: 3_000_000_000n, gasLimit: 65_000, to, value: 0, data });
++      tx.signature = w.signingKey.sign(tx.unsignedHash);
++      assert.equal(mine.raw, tx.serialized, `raw tx chain ${chainId} nonce ${nonce}`);
++      assert.equal(mine.hash, tx.hash, 'tx hash');
++      assert.equal(ethers.Transaction.from(mine.raw).from, w.address, 'recovers to the signer');
++    }
++  }
++});
++
++test('xpub-derived deposit addresses equal the HD wallet addresses (and the server cannot hold a private key)', () => {
++  const mnemonic = 'test test test test test test test test test test test junk';
++  const account = ethers.HDNodeWallet.fromPhrase(mnemonic, undefined, "m/44'/60'/0'/0");
++  const xpub = account.neuter().extendedKey;
++  const key = loadXpub(xpub);
++  for (const i of [0, 1, 2, 17, 1000, 123456]) assert.equal(deriveEvmAddress(key, i), account.deriveChild(i).address, `index ${i}`);
++  assert.throws(() => loadXpub(account.extendedKey), /private key/i, 'an xprv must be refused');
++  assert.throws(() => deriveEvmAddress(key, -1));
++});
++
++test('token amounts are exact (no floating point)', () => {
++  assert.equal(evm.toBaseUnits('12.34', 18), 12_340_000_000_000_000_000n);
++  assert.equal(evm.toBaseUnits(0.1, 6), 100_000n);
++  assert.equal(evm.toBaseUnits('5', 6), 5_000_000n);
++  assert.equal(evm.toBaseUnits('0.000001', 18), 1_000_000_000_000n);
++  assert.throws(() => evm.toBaseUnits('1e3', 6));
++  assert.throws(() => evm.toBaseUnits('-1', 6));
++  assert.equal(evm.fromBaseUnitsToCents(12_349_999_999_999_999_999n, 18), 12.34, 'rounds down to cents');
++  assert.equal(evm.fromBaseUnitsToCents(7_999_999n, 6), 7.99);
++});
++
++test('checksum addresses match ethers', () => {
++  for (const a of ['0x55d398326f99059ff775485246999027b3197955', '0x1e4a5963abfd975d8c9021ce480b42188849d41d', '0x' + 'ab'.repeat(20)]) {
++    assert.equal(evm.toChecksumAddress(a), ethers.getAddress(a));
++  }
++});
+diff --git a/scripts/wallet-tool.mjs b/scripts/wallet-tool.mjs
+new file mode 100644
+index 0000000..013ab13
+--- /dev/null
++++ b/scripts/wallet-tool.mjs
+@@ -0,0 +1,56 @@
++#!/usr/bin/env node
++// AGROTRADE wallet tool. RUN THIS ON AN OFFLINE / TRUSTED MACHINE, never on the server.
++//
++//   node scripts/wallet-tool.mjs new                    create the master seed (24 words) + xpub + a hot key
++//   node scripts/wallet-tool.mjs xpub                   print the xpub for a mnemonic read from stdin
++//   node scripts/wallet-tool.mjs check <xpub> <index>   show the deposit address the SERVER will give user #index
++//   node scripts/wallet-tool.mjs hotkey                 create a fresh hot-wallet key
++//   node scripts/wallet-tool.mjs sweep --asset USDT-BEP20 --to <cold> [--from 0 --count 200 --min 5 --gas-key 0x.. --execute]
++//        (mnemonic on stdin; dry run unless --execute; needs the chain RPC reachable)
++import { createRequire } from 'node:module';
++import { readFileSync } from 'node:fs';
++const require = createRequire(import.meta.url);
++const W = require('../src/wallet/sweep.js');
++const { loadXpub, deriveEvmAddress } = require('../src/wallet/hdkey.js');
++const { defaultChains } = require('../src/wallet/index.js');
++
++const [cmd, ...rest] = process.argv.slice(2);
++const flag = (n, d) => { const i = rest.indexOf('--' + n); return i < 0 ? d : (rest[i + 1] && !rest[i + 1].startsWith('--') ? rest[i + 1] : true); };
++const stdin = () => readFileSync(0, 'utf8').trim();
++const banner = (t) => console.log('\n' + '='.repeat(64) + '\n' + t + '\n' + '='.repeat(64));
++
++if (cmd === 'new') {
++  const mnemonic = W.newMnemonic();
++  const hot = W.newHotKey();
++  banner('1. MASTER SEED — write these 24 words on paper. Anyone with them can take ALL user deposits.\n   Never type them on the server, never store them digitally, keep 2 copies in 2 places.');
++  console.log(mnemonic);
++  banner('2. PUBLIC KEY for the server  →  set as AGRO_EVM_XPUB   (safe: it cannot spend)');
++  console.log(W.accountXpub(mnemonic));
++  const xk = loadXpub(W.accountXpub(mnemonic));
++  console.log('\nFirst user addresses (the server should show you exactly these):');
++  for (let i = 0; i < 3; i++) console.log(`  #${i}  ${deriveEvmAddress(xk, i)}`);
++  banner('3. HOT WALLET — set as AGRO_HOT_EVM_KEY on the server. Fund it with a SMALL float only.\n   (BNB for gas on BNB Chain, OKB for gas on X Layer, and USDT to pay withdrawals.)');
++  console.log('address     ' + hot.address + '\nprivate key ' + hot.privateKey);
++  console.log('\nNext: keep the mnemonic OFFLINE. Put only the xpub and the hot key in the server environment.\n');
++} else if (cmd === 'xpub') {
++  console.log(W.accountXpub(stdin()));
++} else if (cmd === 'hotkey') {
++  const h = W.newHotKey();
++  console.log('address     ' + h.address + '\nprivate key ' + h.privateKey);
++} else if (cmd === 'check') {
++  const [xpub, idx] = rest;
++  console.log(deriveEvmAddress(loadXpub(xpub), Number(idx)));
++} else if (cmd === 'sweep') {
++  const asset = flag('asset', 'USDT-BEP20'), cold = flag('to'), from = Number(flag('from', 0)), count = Number(flag('count', 200));
++  const cfg = defaultChains()[asset];
++  if (!cfg) { console.error('unknown asset'); process.exit(2); }
++  if (process.env.AGRO_SWEEP_RPC) cfg.rpc = process.env.AGRO_SWEEP_RPC;
++  if (!cold || cold === true) { console.error('--to <cold address> is required'); process.exit(2); }
++  const execute = flag('execute', false) === true;
++  const rows = await W.sweepDeposits({ cfg, mnemonic: stdin(), from, to: from + count, cold, gasKey: flag('gas-key', undefined), minUsd: Number(flag('min', 5)), dryRun: !execute, log: console.log });
++  console.table(rows);
++  console.log(execute ? 'done.' : 'dry run only — add --execute to move funds.');
++} else {
++  console.error(readFileSync(new URL(import.meta.url), 'utf8').split('\n').slice(1, 11).join('\n').replace(/^\/\/ ?/gm, ''));
++  process.exit(cmd ? 2 : 0);
++}
+diff --git a/src/api.js b/src/api.js
+index 0e88243..388f3a6 100644
+--- a/src/api.js
++++ b/src/api.js
+@@ -863,8 +863,14 @@ class Api {
+ 
+     // ----- crypto deposit addresses (for international wallets/exchanges) -----
+     if (method === 'GET' && path === '/api/wallets' && me) {
++      const native = this.engine.walletDepositInfo(me);
++      const cfgs = require('./wallet').defaultChains();
++      const assets = this.engine.cryptoAssetInfo().map((a) => (native && native.assets.includes(a.id)
++        ? { ...a, address: native.address, pinnedByEnv: true, native: true, confirmations: (this.engine.nativeWallet.chains[a.id] || cfgs[a.id] || {}).confirmations }
++        : a)).filter((a) => a.address);
+       return this.ok({
+-        assets: this.engine.cryptoAssetInfo().filter((a) => a.address),
++        assets,
++        native: native ? { address: native.address, assets: native.assets } : null,
+         usdUgx: this.engine.usdUgxRate(),
+         depositLimitUgx: this.engine.kycLimitUgx(me, 'deposit'),
+         depositUsedUgx: round(this.engine.dailyFlowUgx(me, 'deposit'), 2),
+@@ -910,7 +916,12 @@ class Api {
+     }
+ 
+     if (method === 'GET' && path === '/api/withdrawals' && me) {
+-      return this.ok({ withdrawals: s.withdrawals.filter((w) => w.userId === me.id) });
++      // users see the payout state only: never the admin who approved it, the nonce, or the raw transaction
++      return this.ok({ withdrawals: s.withdrawals.filter((w) => w.userId === me.id).map((w) => {
++        if (!w.payout) return w;
++        const { payout, autopayApprovals, ...rest } = w;
++        return { ...rest, payout: { state: payout.state } };
++      }) });
+     }
+ 
+     // ----- liquidity -----
+@@ -984,6 +995,9 @@ class Api {
+       if (!admin || admin.role !== 'admin') return this.bad('Admin only', 403);
+       if (!this.adminIpAllowed(req)) return this.bad('Admin routes are restricted to operator IP addresses', 403);
+ 
++      if (method === 'GET' && path === '/api/admin/wallet') {
++        return this.ok(await this.engine.walletAdminOverview());
++      }
+       if (method === 'GET' && path === '/api/admin/watchtower') {
+         const users = Object.values(s.users).filter((u) => u.role !== 'admin');
+         const openNotional = users.reduce((sum, u) => sum + u.positions.reduce((ps, p) => {
+@@ -1303,28 +1317,11 @@ class Api {
+           w.txId = String(body.txId).trim().slice(0, 120);
+           try { w.explorer = require('./chaincheck').ASSETS[w.asset].explorer(w.txId); } catch (e) { /* leave without link */ }
+         }
+-        const paidUgx = w.method === 'crypto' ? (w.netUgx != null ? w.netUgx : w.amount) : w.amount;
+-        w.status = approve ? 'paid' : 'rejected';
+-        w.reviewedAt = now();
+-        const u = s.users[w.userId];
+-        if (approve) {
+-          if (s.treasury.balanceUgx < paidUgx) {
+-            w.status = 'pending';
+-            return this.bad('Treasury has insufficient funds to pay this withdrawal');
+-          }
+-          s.treasury.balanceUgx = round(s.treasury.balanceUgx - paidUgx, 2);
+-          s.treasury.paidOutUgx = round(s.treasury.paidOutUgx + paidUgx, 2);
+-          if (u) {
+-            const dest = w.method === 'crypto' ? `${w.asset} address ${String(w.address).slice(0, 10)}…` : w.phone;
+-            this.engine.logTx(u, 'withdraw', -paidUgx, `Withdrawal paid to ${dest}`);
+-            this.engine.notifyUser(u, `AGROTRADE: your crypto withdrawal of ${w.amountUsd} USD (${w.asset}) has been sent to your address${w.txId ? ' — check the explorer link in your history' : ''}.`);
+-          }
+-        } else if (u) {
+-          u.balance = round(u.balance + w.amount, 2);
+-          this.engine.logTx(u, 'withdraw_refund', w.amount, 'Withdrawal rejected - funds returned');
++        if (w.payout && (w.payout.state === 'signed' || w.payout.state === 'sent')) {
++          return this.bad('A wallet payout is in flight for this withdrawal \u2014 it settles automatically when the chain confirms it');
+         }
+-        this.engine.audit(approve ? 'withdrawal_paid' : 'withdrawal_reject', admin.username, `@${w.username} ${w.amount} UGX`);
+-        this.engine.save();
++        const settled = this.engine.settleWithdrawal(w, approve, admin.username);
++        if (settled.error) return this.bad(settled.error);
+         return this.ok({ withdrawal: w });
+       }
+     }
+diff --git a/src/engine.js b/src/engine.js
+index c023b0d..a555624 100644
+--- a/src/engine.js
++++ b/src/engine.js
+@@ -2127,7 +2127,13 @@ class Engine {
+   }
+ 
+   autoPayStatus() {
+-    return { configured: require('./exchange').autoPayConfigured(), exchange: 'Binance' };
++    const nw = this.nativeWallet;
++    const native = nw && nw.payoutsEnabled;
++    return {
++      configured: !!native || require('./exchange').autoPayConfigured(),
++      exchange: native ? 'AGROTRADE wallet' : 'Binance',
++      native: nw ? this.walletSummary() : null,
++    };
+   }
+ 
+   // Submits a pending crypto withdrawal to the operator's Binance account.
+@@ -2148,6 +2154,10 @@ class Engine {
+         return { ok: true, withdrawal: w, awaitingSecondAdmin: true };
+       }
+     }
++    // Native wallet first: when the hot wallet is configured and supports this network,
++    // the payout is signed by the AGROTRADE wallet itself (no exchange involved).
++    const nw = this.nativeWallet;
++    if (nw && nw.payoutsEnabled && nw.supports(w.asset)) return this.walletPayWithdrawal(adminUser, w);
+     const submitter = this._exchangeWithdraw || require('./exchange').binanceWithdraw;
+     const r = await submitter({ asset: w.asset, address: w.address, amountUsd: w.amountUsd, withdrawOrderId: w.id });
+     if (!r.ok) {
+@@ -2166,6 +2176,290 @@ class Engine {
+     return { ok: true, withdrawal: w };
+   }
+ 
++
++  // =====================================================================
++  // NATIVE WALLETS (EVM). See src/wallet/index.js for the trust boundaries.
++  //   deposits : per-user address derived from an xpub; the scanner credits
++  //              confirmed USDT transfers automatically (no TxID needed)
++  //   payouts  : admin-approved, signed by the hot wallet, write-ahead logged,
++  //              capped per payout and per day, settled when the chain confirms
++  // =====================================================================
++  get nativeWallet() {
++    if (this._nw === undefined) {
++      try { this._nw = require('./wallet').NativeWallet.fromEnv(); } catch (err) { console.error('[wallet] native wallets disabled:', err.message); this._nw = null; }
++    }
++    return this._nw;
++  }
++
++  walletState() {
++    const s = this.state;
++    s.wallet = s.wallet || {};
++    const w = s.wallet;
++    w.nextIndex = w.nextIndex || 0; w.scan = w.scan || {}; w.nonce = w.nonce || {}; w.sentUsd = w.sentUsd || {}; w.dust = w.dust || [];
++    return w;
++  }
++
++  walletLimits() {
++    const num = (v, d) => (Number.isFinite(Number(v)) && Number(v) >= 0 && v !== '' && v != null ? Number(v) : d);
++    return {
++      perTxUsd: num(process.env.AGRO_HOT_MAX_TX_USD, 1000),
++      dailyUsd: num(process.env.AGRO_HOT_DAILY_USD, 5000),
++      minDepositUsd: num(process.env.AGRO_WALLET_MIN_DEPOSIT_USD, 1),
++    };
++  }
++
++  walletSummary() {
++    const nw = this.nativeWallet;
++    if (!nw) return null;
++    const ws = this.walletState();
++    const day = new Date().toISOString().slice(0, 10);
++    return { depositsEnabled: nw.depositsEnabled, payoutsEnabled: nw.payoutsEnabled, hotAddress: nw.hotAddress, assets: nw.assets(), limits: this.walletLimits(), sentTodayUsd: round(ws.sentUsd[day] || 0, 2), addressesIssued: ws.nextIndex };
++  }
++
++  // The user's personal deposit address (same address works on every EVM network we support).
++  walletDepositInfo(user) {
++    const nw = this.nativeWallet;
++    if (!nw || !nw.depositsEnabled || !user || user.demo) return null;
++    const ws = this.walletState();
++    if (user.walletIndex == null) {
++      user.walletIndex = ws.nextIndex++;
++      this.audit('wallet_address_assigned', 'system', `@${user.username} #${user.walletIndex}`);
++      this.save();
++    }
++    return { address: this._walletAddr(nw, user.walletIndex), index: user.walletIndex, assets: nw.assets().filter((a) => CRYPTO_ASSETS[a]) };
++  }
++
++  _walletAddr(nw, index) {
++    this._addrCache = this._addrCache || new Map();
++    let a = this._addrCache.get(index);
++    if (!a) { a = nw.depositAddress(index); this._addrCache.set(index, a); }
++    return a;
++  }
++
++  // Scans for deposits to users' personal addresses and credits them.
++  async processWalletDeposits(t) {
++    const nw = this.nativeWallet;
++    if (!nw || !nw.depositsEnabled || this._wdBusy) return;
++    if (t - (this._lastWalletScan || 0) < 15_000) return;
++    this._lastWalletScan = t;
++    this._wdBusy = true;
++    try {
++      this.releaseHeldWalletDeposits();
++      const ws = this.walletState();
++      const byAddr = new Map();
++      for (const u of Object.values(this.state.users)) if (u.walletIndex != null && !u.demo) byAddr.set(this._walletAddr(nw, u.walletIndex).toLowerCase(), u);
++      for (const asset of nw.assets()) {
++        const sc = (ws.scan[asset] = ws.scan[asset] || { next: null, range: 1000 });
++        try {
++          const r = await nw.scanDeposits(asset, sc.next, [...byAddr.keys()], sc.range);
++          for (const tr of r.transfers) this.creditWalletTransfer(asset, tr, byAddr.get(tr.to));
++          if (sc.next !== r.next) { sc.next = r.next; this.save(); }
++          sc.range = Math.min(1000, sc.range * 2);
++          if (sc.err) { sc.err = null; }
++        } catch (err) {
++          sc.range = Math.max(50, Math.floor(sc.range / 2));   // providers cap getLogs ranges: shrink and retry
++          if (sc.err !== err.message) { sc.err = err.message; console.error(`[wallet] ${asset} scan failed:`, err.message); }
++        }
++      }
++    } finally { this._wdBusy = false; }
++  }
++
++  releaseHeldWalletDeposits() {
++    const ws = this.walletState();
++    if (!ws.held || !ws.held.length) return;
++    if ((this.state.moneyFlags && this.state.moneyFlags.depositsPaused) || this.rateSanityPaused()) return;
++    const held = ws.held.splice(0);
++    for (const h of held) {
++      const u = this.state.users[h.userId];
++      // release bypasses the idempotency marker that was set when the transfer was first seen
++      delete this.state.usedCryptoTx[`${h.asset}:${h.tr.txHash}:${h.tr.logIndex}`];
++      this.creditWalletTransfer(h.asset, h.tr, u);
++    }
++  }
++
++  creditWalletTransfer(asset, tr, user) {
++    const key = `${asset}:${tr.txHash}:${tr.logIndex}`;
++    if (this.state.usedCryptoTx[key]) return;           // idempotent: a transfer is credited at most once
++    this.state.usedCryptoTx[key] = true;
++    this.state.usedCryptoTx[`${asset}:${tr.txHash}`] = true; // the manual TxID flow can never claim it again
++    if (!user) return;
++    // The money is already on-chain, so it can't be refused \u2014 but it must not be credited at a
++    // suspect rate or while the operator has deposits paused. Hold it and credit when that clears.
++    if ((this.state.moneyFlags && this.state.moneyFlags.depositsPaused) || this.rateSanityPaused()) {
++      const ws0 = this.walletState();
++      ws0.held = ws0.held || [];
++      ws0.held.push({ asset, tr: { ...tr, units: String(tr.units) }, userId: user.id, t: now() });
++      this.audit('wallet_deposit_held', 'system', `@${user.username} ${asset} $${tr.usd} held while deposits are paused`);
++      this.save();
++      return;
++    }
++    const lim = this.walletLimits();
++    if (tr.usd < lim.minDepositUsd) {
++      const ws = this.walletState();
++      ws.dust.unshift({ t: now(), asset, userId: user.id, usd: tr.usd, txHash: tr.txHash });
++      if (ws.dust.length > 200) ws.dust.length = 200;
++      this.audit('wallet_dust', 'system', `@${user.username} ${asset} $${tr.usd} below minimum, not credited`);
++      this.save();
++      return;
++    }
++    const credited = round(tr.usd * this.usdUgxRate(), 2);
++    const d = {
++      id: newId('dep'), userId: user.id, username: user.username, method: 'crypto', asset, amountUsd: tr.usd, amount: credited,
++      txHash: tr.txHash, logIndex: tr.logIndex, from: tr.from, native: true, status: 'approved', autoVerified: true,
++      createdAt: now(), reviewedAt: now(),
++    };
++    this.state.deposits.unshift(d);
++    if (!user.firstDepositAt) user.firstDepositAt = now();
++    user.balance = round(user.balance + credited, 2);
++    this.logTx(user, 'deposit', credited, `Wallet deposit (${asset} tx ${tr.txHash.slice(0, 12)}\u2026, $${tr.usd.toFixed(2)})`);
++    this.notifyUser(user, `AGROTRADE: deposit of $${tr.usd.toFixed(2)} (${asset}) received. ${credited.toFixed(0)} UGX credited.`);
++    this.audit('wallet_deposit', 'system', `@${user.username} ${asset} $${tr.usd.toFixed(2)} \u2192 ${credited.toFixed(0)} UGX (${tr.txHash.slice(0, 14)}\u2026)`);
++    this.save();
++  }
++
++  async walletAdminOverview() {
++    const nw = this.nativeWallet;
++    if (!nw) return { configured: false };
++    const ws = this.walletState();
++    const out = { configured: true, ...this.walletSummary(), assets: [], held: (ws.held || []).length, dust: ws.dust.slice(0, 20), inFlight: [] };
++    for (const asset of nw.assets()) {
++      const row = { asset, scan: ws.scan[asset] ? { next: ws.scan[asset].next, error: ws.scan[asset].err || null } : null, hot: null };
++      if (nw.payoutsEnabled) {
++        try {
++          const b = await nw.hotBalances(asset);
++          row.hot = { tokenUsd: b.tokenUsd, native: Number(b.nativeWei / 10n ** 12n) / 1e6, nativeSymbol: b.nativeSymbol };
++        } catch (err) { row.hot = { error: String(err.message).slice(0, 80) }; }
++      }
++      out.assets.push(row);
++    }
++    for (const w of this.state.withdrawals) if (w.payout && (w.payout.state === 'signed' || w.payout.state === 'sent' || w.payout.state === 'failed') && w.status === 'pending') {
++      out.inFlight.push({ id: w.id, asset: w.asset, usd: w.payout.sendUsd, state: w.payout.state, hash: w.payout.hash, error: w.payout.lastError || null });
++    }
++    return out;
++  }
++
++  // Durable write used before anything irreversible (signing a payout, then broadcasting it).
++  async persistNow() {
++    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
++    this.persistFile();
++    if (this.storage === 'postgres' && this.db) await this.persistDb();
++  }
++
++  async walletPayWithdrawal(adminUser, w) {
++    const nw = this.nativeWallet;
++    if (w.payout && w.payout.state !== 'failed') return { error: `A payout is already ${w.payout.state} for this withdrawal` };
++    if (this._payBusy) return { error: 'Another payout is being signed \u2014 try again in a moment' };
++    this._payBusy = true;
++    try {
++      const ws = this.walletState(), lim = this.walletLimits();
++      const day = new Date().toISOString().slice(0, 10);
++      const sendUsd = round(w.amountUsd * (w.netUgx != null && w.amount ? w.netUgx / w.amount : 1), 2);
++      if (!(sendUsd > 0)) return { error: 'Nothing to send after fees' };
++      if (sendUsd > lim.perTxUsd) return { error: `$${sendUsd} exceeds the hot-wallet limit of $${lim.perTxUsd} per payout \u2014 pay it manually from cold storage, then approve` };
++      if ((ws.sentUsd[day] || 0) + sendUsd > lim.dailyUsd) return { error: `Daily hot-wallet limit of $${lim.dailyUsd} would be exceeded ($${round(ws.sentUsd[day] || 0, 2)} already sent today)` };
++      const paidUgx = w.netUgx != null ? w.netUgx : w.amount;
++      if (this.state.treasury.balanceUgx < paidUgx) return { error: 'Treasury has insufficient funds to pay this withdrawal' };
++      let p;
++      try { p = await nw.preparePayout(w.asset, w.address, sendUsd, ws.nonce[w.asset] || 0); }
++      catch (err) { this.audit('wallet_payout_refused', adminUser.username, `${w.id} ${w.asset} $${sendUsd}: ${String(err.message).slice(0, 90)}`); this.save(); return { error: err.message }; }
++      // WRITE-AHEAD: the signed transaction is made durable BEFORE it is broadcast. If the
++      // process dies right after this line, recovery re-sends the identical transaction
++      // (same nonce, same hash): it can execute at most once.
++      w.payout = { state: 'signed', asset: w.asset, to: w.address, sendUsd, nonce: p.nonce, hash: p.hash, raw: p.raw, by: adminUser.username, signedAt: now(), attempts: 0 };
++      ws.nonce[w.asset] = p.nonce + 1;
++      ws.sentUsd[day] = round((ws.sentUsd[day] || 0) + sendUsd, 2);
++      w.txId = p.hash;
++      try { w.explorer = CRYPTO_ASSETS[w.asset].explorer(p.hash); } catch (err) { /* no link */ }
++      w.autoNote = 'Signed by the AGROTRADE wallet \u2014 settles automatically once confirmed on-chain';
++      this.audit('wallet_payout_signed', adminUser.username, `${w.id} ${w.asset} $${sendUsd} \u2192 ${w.address.slice(0, 14)}\u2026 nonce ${p.nonce} ${p.hash.slice(0, 14)}\u2026`);
++      await this.persistNow();
++      await this.walletBroadcast(w);
++      return { ok: true, withdrawal: w };
++    } finally { this._payBusy = false; }
++  }
++
++  async walletBroadcast(w) {
++    const nw = this.nativeWallet, p = w.payout;
++    p.attempts = (p.attempts || 0) + 1;
++    const r = await nw.broadcastIfAbsent(w.asset, p.raw, p.hash);
++    if (r.ok) { p.state = 'sent'; p.sentAt = p.sentAt || now(); this.audit('wallet_payout_sent', 'system', `${w.id} ${p.hash.slice(0, 14)}\u2026${r.duplicate ? ' (already on-chain)' : ''}`); }
++    else {
++      p.lastError = String(r.error).slice(0, 160);
++      if (p.attempts >= 20) { p.state = 'failed'; this.audit('wallet_payout_failed', 'system', `${w.id} could not be broadcast: ${p.lastError}`); this.notifyAdmins(`AGROTRADE: wallet payout ${w.id} could not be broadcast \u2014 operator action required.`); }
++    }
++    this.save();
++    return r;
++  }
++
++  // Follows every payout the wallet has signed until the chain settles it.
++  async processWalletPayouts(t) {
++    const nw = this.nativeWallet;
++    if (!nw || !nw.payoutsEnabled || this._wpBusy) return;
++    if (t - (this._lastWalletPay || 0) < 10_000) return;
++    this._lastWalletPay = t;
++    this._wpBusy = true;
++    try {
++      for (const w of this.state.withdrawals) {
++        const p = w.payout;
++        if (!p || w.status !== 'pending' || (p.state !== 'signed' && p.state !== 'sent')) continue;
++        try {
++          if (p.state === 'signed') { await this.walletBroadcast(w); continue; }
++          const st = await nw.txStatus(w.asset, p.hash);
++          if (st.state === 'confirmed') {
++            p.state = 'confirmed'; p.confirmedAt = now();
++            const r = this.settleWithdrawal(w, true, 'wallet', { force: true });
++            if (r.error) { this.audit('wallet_payout_settle_error', 'system', `${w.id}: ${r.error}`); this.notifyAdmins(`AGROTRADE: payout ${w.id} is confirmed on-chain but could not be settled: ${r.error}`); }
++          } else if (st.state === 'failed') {
++            p.state = 'failed'; p.lastError = 'Transaction reverted on-chain';
++            w.autoNote = 'On-chain transfer reverted \u2014 operator action required';
++            this.audit('wallet_payout_reverted', 'system', `${w.id} ${p.hash.slice(0, 14)}\u2026`);
++            this.notifyAdmins(`AGROTRADE: wallet payout ${w.id} reverted on-chain \u2014 funds were not sent. Review the withdrawal.`);
++            this.save();
++          } else if (st.state === 'unknown') {
++            await this.walletBroadcast(w);               // dropped from the mempool: re-send the identical signed tx
++          } else if (!p.stuckFlag && now() - (p.sentAt || p.signedAt) > 30 * 60_000) {
++            p.stuckFlag = true;
++            this.audit('wallet_payout_stuck', 'system', `${w.id} pending for 30+ min`);
++            this.notifyAdmins(`AGROTRADE: wallet payout ${w.id} is still unconfirmed after 30 minutes.`);
++            this.save();
++          }
++        } catch (err) { /* RPC hiccup: try again next cycle */ }
++      }
++    } finally { this._wpBusy = false; }
++  }
++
++  // Marks a withdrawal paid or rejected and moves the money. Shared by the admin review
++  // route and by the wallet when an on-chain payout confirms.
++  settleWithdrawal(w, approve, actor, opts = {}) {
++    const s = this.state;
++    const paidUgx = w.method === 'crypto' ? (w.netUgx != null ? w.netUgx : w.amount) : w.amount;
++    w.status = approve ? 'paid' : 'rejected';
++    w.reviewedAt = now();
++    const u = s.users[w.userId];
++    if (approve) {
++      if (s.treasury.balanceUgx < paidUgx && !opts.force) {
++        w.status = 'pending';
++        return { error: 'Treasury has insufficient funds to pay this withdrawal' };
++      }
++      // forced = the money has already left on-chain, so the books must follow the chain
++      s.treasury.balanceUgx = round(s.treasury.balanceUgx - paidUgx, 2);
++      s.treasury.paidOutUgx = round(s.treasury.paidOutUgx + paidUgx, 2);
++      if (u) {
++        const dest = w.method === 'crypto' ? `${w.asset} address ${String(w.address).slice(0, 10)}\u2026` : w.phone;
++        this.logTx(u, 'withdraw', -paidUgx, `Withdrawal paid to ${dest}`);
++        this.notifyUser(u, w.method === 'crypto'
++          ? `AGROTRADE: your crypto withdrawal of ${w.amountUsd} USD (${w.asset}) has been sent to your address${w.txId ? ' \u2014 check the explorer link in your history' : ''}.`
++          : `AGROTRADE: your withdrawal of ${w.amount} UGX has been paid to ${w.phone}.`);
++      }
++    } else if (u) {
++      u.balance = round(u.balance + w.amount, 2);
++      this.logTx(u, 'withdraw_refund', w.amount, 'Withdrawal rejected - funds returned');
++    }
++    this.audit(approve ? 'withdrawal_paid' : 'withdrawal_reject', actor, `@${w.username} ${w.amount} UGX`);
++    this.save();
++    return { ok: true };
++  }
++
+   submitKyc(user, { fullName, idNumber, docType, phone }) {
+     if (user.demo) return { error: 'Demo accounts cannot verify ID — create a real account first' };
+     if (user.kycBlockedUntilPayment || (user.kycAttempts || 0) >= KYC_MAX_ATTEMPTS) {
+@@ -2462,6 +2756,10 @@ class Engine {
+     this.processAlerts();
+     this.runVaultStrategies();
+     this.processPendingDeposits(t);
++    if (process.env.AGRO_CRYPTO_OFFLINE !== '1') {
++      this.processWalletDeposits(t).catch((err) => console.error('[wallet] deposit scan error:', err.message));
++      this.processWalletPayouts(t).catch((err) => console.error('[wallet] payout monitor error:', err.message));
++    }
+     this.save();
+   }
+ 
+diff --git a/src/server.js b/src/server.js
+index 6a42733..24fd7ee 100644
+--- a/src/server.js
++++ b/src/server.js
+@@ -229,6 +229,11 @@ const server = http.createServer(async (req, res) => {
+       for (const [asset, key] of [['USDT-BEP20', 'AGRO_DEPOSIT_ADDRESS_BEP20'], ['USDT-XLAYER', 'AGRO_DEPOSIT_ADDRESS_XLAYER'], ['USDT-SOL', 'AGRO_DEPOSIT_ADDRESS_SOL']]) {
+         if (!process.env[key] && !(engine.state.cryptoWallets || {})[asset]) console.warn(`[config] ${asset} deposits are unavailable: set ${key}`);
+       }
++      const nw = engine.nativeWallet;
++      if (nw) {
++        console.log(`[wallet] native wallets: deposits ${nw.depositsEnabled ? 'ON (per-user addresses)' : 'off (set AGRO_EVM_XPUB)'}, payouts ${nw.payoutsEnabled ? `ON from hot wallet ${nw.hotAddress}` : 'off (set AGRO_HOT_EVM_KEY)'}`);
++        if (nw.payoutsEnabled) console.log(`[wallet] payout limits: $${engine.walletLimits().perTxUsd} per payout, $${engine.walletLimits().dailyUsd} per day`);
++      } else console.log('[wallet] native wallets are off (AGRO_EVM_XPUB / AGRO_HOT_EVM_KEY not set)');
+       if (!process.env.AGRO_BACKUP_KEY) console.warn('[config] AGRO_BACKUP_KEY not set: backups are stored unencrypted');
+       if (!process.env.AGRO_AUDIT_WEBHOOK && !process.env.AGRO_AUDIT_FILE) console.warn('[config] no off-box audit sink: set AGRO_AUDIT_WEBHOOK (HTTPS) or ship the platform log to an external drain');
+       if (process.env.TRUST_PROXY !== '1') console.warn('[config] TRUST_PROXY is not 1: behind Render, client IPs and rate limits will be wrong');
+diff --git a/src/wallet/evm.js b/src/wallet/evm.js
+new file mode 100644
+index 0000000..24f7429
+--- /dev/null
++++ b/src/wallet/evm.js
+@@ -0,0 +1,119 @@
++// EVM primitives for AGROTRADE's native wallets: RLP, legacy (EIP-155) transaction
++// signing, ERC-20 transfer calldata, address derivation and a minimal JSON-RPC client.
++// Cryptography comes from audited, dependency-free libraries (@noble/*, @scure/*);
++// nothing here is hand-rolled except RLP and tx serialisation, and both are
++// cross-checked byte-for-byte against `ethers` in scripts/wallet.test.mjs.
++'use strict';
++const { secp256k1 } = require('@noble/curves/secp256k1');
++const { keccak_256 } = require('@noble/hashes/sha3');
++const { bytesToHex, hexToBytes, concatBytes } = require('@noble/hashes/utils');
++
++const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
++const ERC20_TRANSFER_SELECTOR = 'a9059cbb';
++const ERC20_BALANCE_SELECTOR = '70a08231';
++
++const toHex = (u8) => '0x' + bytesToHex(u8);
++function fromHex(s) {
++  let h = String(s).replace(/^0x/i, '');
++  if (h.length % 2) h = '0' + h;
++  return hexToBytes(h);
++}
++function intToBytes(n) {
++  n = BigInt(n);
++  if (n < 0n) throw new Error('negative integer');
++  if (n === 0n) return new Uint8Array(0);
++  return fromHex(n.toString(16));
++}
++
++// ---------- RLP ----------
++function lenPrefix(len, offset) {
++  if (len < 56) return Uint8Array.of(offset + len);
++  const l = intToBytes(len);
++  return concatBytes(Uint8Array.of(offset + 55 + l.length), l);
++}
++function rlp(x) {
++  if (x instanceof Uint8Array) {
++    if (x.length === 1 && x[0] < 0x80) return x;
++    return concatBytes(lenPrefix(x.length, 0x80), x);
++  }
++  if (Array.isArray(x)) {
++    const body = concatBytes(...x.map(rlp));
++    return concatBytes(lenPrefix(body.length, 0xc0), body);
++  }
++  throw new Error('rlp: unsupported type');
++}
++
++// ---------- addresses ----------
++function addressFromPublicKey(pub) {
++  // accepts compressed (33) or uncompressed (65) secp256k1 public keys
++  const raw = secp256k1.ProjectivePoint.fromHex(pub).toRawBytes(false);
++  return toChecksumAddress(toHex(keccak_256(raw.slice(1)).slice(-20)));
++}
++function addressFromPrivateKey(priv) {
++  return addressFromPublicKey(secp256k1.getPublicKey(typeof priv === 'string' ? fromHex(priv) : priv, false));
++}
++function toChecksumAddress(addr) {
++  const a = String(addr).toLowerCase().replace(/^0x/, '');
++  const h = bytesToHex(keccak_256(new TextEncoder().encode(a)));
++  let out = '0x';
++  for (let i = 0; i < 40; i++) out += parseInt(h[i], 16) >= 8 ? a[i].toUpperCase() : a[i];
++  return out;
++}
++const isAddress = (a) => /^0x[0-9a-fA-F]{40}$/.test(String(a || ''));
++
++// ---------- amounts (no floating point on token amounts) ----------
++// "12.34" (string or number, at most 6 decimals) -> base units as BigInt
++function toBaseUnits(amount, decimals) {
++  const s = (typeof amount === 'number' ? amount.toFixed(6) : String(amount)).trim();
++  if (!/^\d+(\.\d{1,6})?$/.test(s)) throw new Error('invalid amount');
++  const [i, f = ''] = s.split('.');
++  const micro = BigInt(i + f.padEnd(6, '0'));            // 6-decimal fixed point
++  if (decimals >= 6) return micro * 10n ** BigInt(decimals - 6);
++  return micro / 10n ** BigInt(6 - decimals);
++}
++// base units -> number of USD, rounded DOWN to cents
++function fromBaseUnitsToCents(units, decimals) {
++  const u = BigInt(units);
++  const perCent = 10n ** BigInt(Math.max(0, decimals - 2));
++  return Number(u / perCent) / 100;
++}
++
++// ---------- ERC-20 ----------
++const pad32 = (hex) => hex.replace(/^0x/, '').toLowerCase().padStart(64, '0');
++function erc20TransferData(to, units) {
++  return '0x' + ERC20_TRANSFER_SELECTOR + pad32(to) + BigInt(units).toString(16).padStart(64, '0');
++}
++const erc20BalanceData = (owner) => '0x' + ERC20_BALANCE_SELECTOR + pad32(owner);
++
++// ---------- legacy EIP-155 transaction ----------
++function signLegacyTx(tx, privateKey) {
++  const priv = typeof privateKey === 'string' ? fromHex(privateKey) : privateKey;
++  const chainId = BigInt(tx.chainId);
++  const fields = [intToBytes(tx.nonce), intToBytes(tx.gasPrice), intToBytes(tx.gasLimit), fromHex(tx.to), intToBytes(tx.value || 0), fromHex(tx.data || '0x')];
++  const sighash = keccak_256(rlp([...fields, intToBytes(chainId), new Uint8Array(0), new Uint8Array(0)]));
++  const sig = secp256k1.sign(sighash, priv, { lowS: true });
++  const v = BigInt(sig.recovery) + chainId * 2n + 35n;
++  const raw = rlp([...fields, intToBytes(v), intToBytes(sig.r), intToBytes(sig.s)]);
++  return { raw: toHex(raw), hash: toHex(keccak_256(raw)) };
++}
++
++// ---------- JSON-RPC ----------
++async function rpc(url, method, params = [], timeoutMs = 12_000) {
++  const r = await fetch(url, {
++    method: 'POST',
++    headers: { 'content-type': 'application/json' },
++    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
++    signal: AbortSignal.timeout(timeoutMs),
++  });
++  if (!r.ok) throw new Error(`RPC HTTP ${r.status}`);
++  const j = await r.json();
++  if (j.error) { const e = new Error(`RPC ${method}: ${j.error.message}`); e.rpcCode = j.error.code; throw e; }
++  return j.result;
++}
++const hexToNum = (h) => Number(BigInt(h));
++
++module.exports = {
++  TRANSFER_TOPIC, rlp, toHex, fromHex, intToBytes, keccak256: (u8) => keccak_256(u8),
++  addressFromPublicKey, addressFromPrivateKey, toChecksumAddress, isAddress,
++  toBaseUnits, fromBaseUnitsToCents, erc20TransferData, erc20BalanceData, signLegacyTx, rpc, hexToNum, pad32,
++};
+diff --git a/src/wallet/hdkey.js b/src/wallet/hdkey.js
+new file mode 100644
+index 0000000..720921b
+--- /dev/null
++++ b/src/wallet/hdkey.js
+@@ -0,0 +1,20 @@
++// Per-user deposit addresses are derived from an EXTENDED PUBLIC KEY (xpub).
++// The server never sees the seed or any private key that can spend a deposit
++// address: it can only compute addresses and watch them. Sweeping deposits is an
++// offline operator task (scripts/wallet-tool.mjs).
++'use strict';
++const { HDKey } = require('@scure/bip32');
++const { addressFromPublicKey } = require('./evm');
++
++// xpub of path m/44'/60'/0'/0 (the "external chain" of account 0)
++function loadXpub(xpub) {
++  const k = HDKey.fromExtendedKey(String(xpub).trim());
++  if (k.privateKey) throw new Error('AGRO_EVM_XPUB contains a private key (xprv). Refusing to start: only the PUBLIC key (xpub) may be on the server.');
++  return k;
++}
++function deriveEvmAddress(xpubKey, index) {
++  if (!Number.isInteger(index) || index < 0 || index >= 0x80000000) throw new Error('bad wallet index');
++  const child = xpubKey.deriveChild(index);
++  return addressFromPublicKey(child.publicKey);
++}
++module.exports = { loadXpub, deriveEvmAddress };
+diff --git a/src/wallet/index.js b/src/wallet/index.js
+new file mode 100644
+index 0000000..f8a0fcc
+--- /dev/null
++++ b/src/wallet/index.js
+@@ -0,0 +1,171 @@
++// AGROTRADE native wallets (EVM: BNB Chain and X Layer).
++//
++// Trust boundaries — read before changing anything:
++//   * Deposit addresses are derived from an xpub. The server can watch them and can
++//     NOT spend from them. The seed lives offline with the operator.
++//   * The HOT wallet key (AGRO_HOT_EVM_KEY) is the only spending key on the server.
++//     It should hold a small float; every payout is capped, logged and approval-gated
++//     by the engine. Treat that key like cash in a till.
++//   * Nothing in this file touches balances. It only talks to chains and returns facts;
++//     the engine decides what to credit or pay.
++'use strict';
++const evm = require('./evm');
++const { loadXpub, deriveEvmAddress } = require('./hdkey');
++
++function defaultChains(env = process.env) {
++  const A = require('../chaincheck').ASSETS;
++  const num = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
++  return {
++    'USDT-BEP20': {
++      chainId: num(env.AGRO_BSC_CHAIN_ID, 56), rpc: A['USDT-BEP20'].rpc, decimals: 18, contracts: A['USDT-BEP20'].contracts,
++      payContract: env.AGRO_BSC_PAY_TOKEN || A['USDT-BEP20'].contracts[0], confirmations: num(env.AGRO_BSC_CONFIRMATIONS, 15),
++      nativeSymbol: 'BNB', maxGas: 120_000,
++    },
++    'USDT-XLAYER': {
++      chainId: num(env.AGRO_XLAYER_CHAIN_ID, 196), rpc: A['USDT-XLAYER'].rpc, decimals: 6, contracts: A['USDT-XLAYER'].contracts,
++      payContract: env.AGRO_XLAYER_PAY_TOKEN || A['USDT-XLAYER'].contracts[0], confirmations: num(env.AGRO_XLAYER_CONFIRMATIONS, 20),
++      nativeSymbol: 'OKB', maxGas: 250_000,
++    },
++  };
++}
++
++class NativeWallet {
++  constructor({ chains, xpub, hotKey } = {}) {
++    this.chains = chains || defaultChains();
++    this.xpub = xpub ? loadXpub(xpub) : null;               // throws if it is an xprv
++    this._hotKey = null;
++    this.hotAddress = null;
++    if (hotKey) {
++      const k = String(hotKey).trim();
++      if (!/^(0x)?[0-9a-fA-F]{64}$/.test(k)) throw new Error('AGRO_HOT_EVM_KEY must be 32 bytes of hex');
++      this._hotKey = evm.fromHex(k);
++      this.hotAddress = evm.addressFromPrivateKey(this._hotKey);
++    }
++  }
++  static fromEnv(env = process.env) {
++    if (!env.AGRO_EVM_XPUB && !env.AGRO_HOT_EVM_KEY) return null;
++    return new NativeWallet({ xpub: env.AGRO_EVM_XPUB, hotKey: env.AGRO_HOT_EVM_KEY });
++  }
++
++  get depositsEnabled() { return !!this.xpub; }
++  get payoutsEnabled() { return !!this._hotKey; }
++  assets() { return Object.keys(this.chains); }
++  supports(asset) { return !!this.chains[asset]; }
++
++  depositAddress(index) {
++    if (!this.xpub) throw new Error('deposit addresses are not configured');
++    return deriveEvmAddress(this.xpub, index);
++  }
++
++  // ----- deposits -----
++  // Scans confirmed blocks [fromBlock, ...] for USDT transfers INTO any of `addresses`.
++  // Returns the transfers found and the next block to scan. fromBlock == null means
++  // "first run": start from the current safe head (history before activation is ignored).
++  async scanDeposits(asset, fromBlock, addresses, maxRange = 1000) {
++    const c = this.chains[asset];
++    if (!c) throw new Error('unsupported asset');
++    const latest = evm.hexToNum(await evm.rpc(c.rpc, 'eth_blockNumber'));
++    const safe = latest - c.confirmations;
++    if (fromBlock == null) return { next: Math.max(0, safe + 1), transfers: [], latest, safe };
++    if (fromBlock > safe || !addresses.length) return { next: Math.max(fromBlock, Math.min(safe + 1, fromBlock + maxRange)), transfers: [], latest, safe };
++    const to = Math.min(safe, fromBlock + maxRange - 1);
++    const transfers = [];
++    for (let i = 0; i < addresses.length; i += 40) {
++      const chunk = addresses.slice(i, i + 40).map((a) => '0x' + evm.pad32(a));
++      const logs = await evm.rpc(c.rpc, 'eth_getLogs', [{
++        fromBlock: '0x' + fromBlock.toString(16), toBlock: '0x' + to.toString(16),
++        address: c.contracts, topics: [evm.TRANSFER_TOPIC, null, chunk],
++      }], 25_000);
++      for (const l of logs) {
++        if (l.removed || !l.topics || l.topics.length < 3) continue;
++        transfers.push({
++          txHash: l.transactionHash, logIndex: evm.hexToNum(l.logIndex), blockNumber: evm.hexToNum(l.blockNumber),
++          contract: l.address.toLowerCase(), from: '0x' + l.topics[1].slice(-40), to: ('0x' + l.topics[2].slice(-40)).toLowerCase(),
++          units: BigInt(l.data), usd: evm.fromBaseUnitsToCents(BigInt(l.data), c.decimals),
++        });
++      }
++    }
++    return { next: to + 1, transfers, latest, safe };
++  }
++
++  // ----- payouts -----
++  async hotBalances(asset) {
++    const c = this.chains[asset];
++    if (!c || !this.hotAddress) throw new Error('hot wallet not configured');
++    const [tok, nat] = await Promise.all([
++      evm.rpc(c.rpc, 'eth_call', [{ to: c.payContract, data: evm.erc20BalanceData(this.hotAddress) }, 'latest']),
++      evm.rpc(c.rpc, 'eth_getBalance', [this.hotAddress, 'latest']),
++    ]);
++    return { tokenUnits: BigInt(tok), nativeWei: BigInt(nat), tokenUsd: evm.fromBaseUnitsToCents(BigInt(tok), c.decimals), nativeSymbol: c.nativeSymbol };
++  }
++
++  // Builds and signs a transfer WITHOUT broadcasting, so the caller can persist it first
++  // (write-ahead) and a crash between signing and sending can never double-pay.
++  async preparePayout(asset, to, amountUsd, minNonce = 0) {
++    const c = this.chains[asset];
++    if (!c) throw new Error('unsupported asset');
++    if (!this._hotKey) throw new Error('hot wallet not configured');
++    if (!evm.isAddress(to)) throw new Error('invalid destination address');
++    const units = evm.toBaseUnits(Number(amountUsd).toFixed(2), c.decimals);
++    if (units <= 0n) throw new Error('amount must be positive');
++    const [nonceHex, gasPriceHex, bal] = await Promise.all([
++      evm.rpc(c.rpc, 'eth_getTransactionCount', [this.hotAddress, 'pending']),
++      evm.rpc(c.rpc, 'eth_gasPrice', []),
++      this.hotBalances(asset),
++    ]);
++    if (bal.tokenUnits < units) throw new Error(`Hot wallet token balance too low ($${bal.tokenUsd.toFixed(2)} available)`);
++    const gasPrice = (BigInt(gasPriceHex) * 120n) / 100n;
++    const data = evm.erc20TransferData(to, units);
++    let gasLimit;
++    try {
++      const est = await evm.rpc(c.rpc, 'eth_estimateGas', [{ from: this.hotAddress, to: c.payContract, data }]);
++      gasLimit = (BigInt(est) * 130n) / 100n;
++    } catch (e) {
++      throw new Error(`Transfer would fail on-chain (${String(e.message).slice(0, 80)})`);
++    }
++    if (gasLimit > BigInt(c.maxGas)) throw new Error('Gas estimate is abnormally high — refusing to send');
++    if (bal.nativeWei < gasLimit * gasPrice) throw new Error(`Hot wallet is out of ${c.nativeSymbol} for gas`);
++    const nonce = Math.max(Number(minNonce) || 0, evm.hexToNum(nonceHex));
++    const signed = evm.signLegacyTx({ chainId: c.chainId, nonce, gasPrice, gasLimit, to: c.payContract, value: 0, data }, this._hotKey);
++    return { ...signed, nonce, gasPrice: gasPrice.toString(), gasLimit: Number(gasLimit), units: units.toString(), to, contract: c.payContract, from: this.hotAddress };
++  }
++
++  async broadcast(asset, raw, expectedHash) {
++    const c = this.chains[asset];
++    try {
++      const h = await evm.rpc(c.rpc, 'eth_sendRawTransaction', [raw]);
++      if (expectedHash && String(h).toLowerCase() !== expectedHash.toLowerCase()) throw new Error('node returned an unexpected transaction hash');
++      return { ok: true, hash: h };
++    } catch (e) {
++      // Re-broadcasting a transaction the network already has is not an error.
++      if (/already known|known transaction|already imported|nonce too low|already exists/i.test(e.message)) return { ok: true, hash: expectedHash, duplicate: true };
++      return { ok: false, error: e.message };
++    }
++  }
++
++  // Crash-recovery rebroadcast. Never sends a transaction the network already knows:
++  // the chain is asked about the hash first, so the same payout cannot execute twice
++  // regardless of how a particular node treats duplicates.
++  async broadcastIfAbsent(asset, raw, hash) {
++    const st = await this.txStatus(asset, hash);
++    if (st.state !== 'unknown') return { ok: true, hash, duplicate: true, state: st.state };
++    return this.broadcast(asset, raw, hash);
++  }
++
++  // pending | confirming | confirmed | failed | unknown
++  async txStatus(asset, hash) {
++    const c = this.chains[asset];
++    const r = await evm.rpc(c.rpc, 'eth_getTransactionReceipt', [hash]);
++    if (!r) {
++      const t = await evm.rpc(c.rpc, 'eth_getTransactionByHash', [hash]);
++      return { state: t ? 'pending' : 'unknown', confirmations: 0 };
++    }
++    if (r.status !== '0x1') return { state: 'failed', confirmations: 0, blockNumber: evm.hexToNum(r.blockNumber) };
++    const latest = evm.hexToNum(await evm.rpc(c.rpc, 'eth_blockNumber'));
++    const bn = evm.hexToNum(r.blockNumber);
++    const confirmations = latest - bn + 1;
++    return { state: confirmations >= c.confirmations ? 'confirmed' : 'confirming', confirmations, blockNumber: bn };
++  }
++}
++
++module.exports = { NativeWallet, defaultChains, evm };
+diff --git a/src/wallet/sweep.js b/src/wallet/sweep.js
+new file mode 100644
+index 0000000..92fca90
+--- /dev/null
++++ b/src/wallet/sweep.js
+@@ -0,0 +1,81 @@
++// Operator-side tooling (never imported by the server): derive keys from the seed and
++// sweep USDT from users' deposit addresses into cold storage.
++'use strict';
++const { HDKey } = require('@scure/bip32');
++const { mnemonicToSeedSync, validateMnemonic, generateMnemonic } = require('@scure/bip39');
++const { wordlist } = require('@scure/bip39/wordlists/english');
++const { secp256k1 } = require('@noble/curves/secp256k1');
++const evm = require('./evm');
++
++const ACCOUNT_PATH = "m/44'/60'/0'/0";
++
++function seedFromMnemonic(mnemonic) {
++  const m = String(mnemonic).trim().toLowerCase().replace(/\s+/g, ' ');
++  if (!validateMnemonic(m, wordlist)) throw new Error('That is not a valid BIP-39 mnemonic (check spelling and word count)');
++  return HDKey.fromMasterSeed(mnemonicToSeedSync(m));
++}
++function accountXpub(mnemonic) {
++  return seedFromMnemonic(mnemonic).derive(ACCOUNT_PATH).publicExtendedKey;
++}
++function privateKeyAt(mnemonic, index) {
++  const k = seedFromMnemonic(mnemonic).derive(`${ACCOUNT_PATH}/${index}`);
++  return evm.toHex(k.privateKey);
++}
++function newMnemonic() { return generateMnemonic(wordlist, 256); }
++function newHotKey() {
++  const priv = evm.toHex(secp256k1.utils.randomPrivateKey());
++  return { privateKey: priv, address: evm.addressFromPrivateKey(priv) };
++}
++
++async function waitForReceipt(cfg, hash, timeoutMs = 180_000) {
++  const t0 = Date.now();
++  for (;;) {
++    const r = await evm.rpc(cfg.rpc, 'eth_getTransactionReceipt', [hash]);
++    if (r) { if (r.status !== '0x1') throw new Error(`transaction ${hash} reverted`); return r; }
++    if (Date.now() - t0 > timeoutMs) throw new Error(`timed out waiting for ${hash}`);
++    await new Promise((res) => setTimeout(res, 1500));
++  }
++}
++async function send(cfg, priv, to, data, value, gasLimit, gasPrice) {
++  const from = evm.addressFromPrivateKey(priv);
++  const nonce = evm.hexToNum(await evm.rpc(cfg.rpc, 'eth_getTransactionCount', [from, 'pending']));
++  const tx = evm.signLegacyTx({ chainId: cfg.chainId, nonce, gasPrice, gasLimit, to, value, data }, priv);
++  await evm.rpc(cfg.rpc, 'eth_sendRawTransaction', [tx.raw]);
++  await waitForReceipt(cfg, tx.hash);
++  return tx.hash;
++}
++
++// Moves USDT from deposit addresses [from, to) into `cold`. dryRun (default) only reports.
++async function sweepDeposits({ cfg, mnemonic, from = 0, to, cold, gasKey, minUsd = 5, dryRun = true, log = () => {} }) {
++  if (!evm.isAddress(cold)) throw new Error('cold address is invalid');
++  const master = seedFromMnemonic(mnemonic);
++  const token = cfg.payContract || cfg.contracts[0];
++  const gasPrice = (BigInt(await evm.rpc(cfg.rpc, 'eth_gasPrice', [])) * 120n) / 100n;
++  const report = [];
++  for (let i = from; i < to; i++) {
++    const priv = evm.toHex(master.derive(`${ACCOUNT_PATH}/${i}`).privateKey);
++    const addr = evm.addressFromPrivateKey(priv);
++    const units = BigInt(await evm.rpc(cfg.rpc, 'eth_call', [{ to: token, data: evm.erc20BalanceData(addr) }, 'latest']));
++    const usd = evm.fromBaseUnitsToCents(units, cfg.decimals);
++    if (usd < minUsd) continue;
++    const row = { index: i, address: addr, usd, swept: false };
++    report.push(row);
++    if (dryRun) continue;
++    const data = evm.erc20TransferData(cold, units);
++    const est = BigInt(await evm.rpc(cfg.rpc, 'eth_estimateGas', [{ from: addr, to: token, data }]).catch(() => '0x' + (100000).toString(16)));
++    const gasLimit = (est * 130n) / 100n;
++    const need = gasLimit * gasPrice;
++    const have = BigInt(await evm.rpc(cfg.rpc, 'eth_getBalance', [addr, 'latest']));
++    if (have < need) {
++      if (!gasKey) throw new Error(`address #${i} has no gas and no --gas-key was given`);
++      log(`#${i}: topping up ${cfg.nativeSymbol || 'native'} for gas`);
++      await send(cfg, gasKey, addr, '0x', need - have + need / 10n, 21_000n, gasPrice);
++    }
++    log(`#${i}: sweeping $${usd} -> ${cold}`);
++    row.tx = await send(cfg, priv, token, data, 0n, gasLimit, gasPrice);
++    row.swept = true;
++  }
++  return report;
++}
++
++module.exports = { ACCOUNT_PATH, seedFromMnemonic, accountXpub, privateKeyAt, newMnemonic, newHotKey, sweepDeposits };
+-- 
+2.43.0
+
+
+From 12adc6ab88d702fe49bc8cb07fdc33eafb72f011 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 21:54:03 +0000
+Subject: [PATCH 2/4] FX safety and world reference: licensed FX provider, no
+ built-in production rate, stale-rate fail-closed, reference card
+
+- AGRO_FX_PROVIDER (openexchangerates / exchangerate-api / custom) with free-feed cross-check and range checks
+- usdUgxRate no longer falls back to a hardcoded 3,700 in production: no fresh rate => conversions stop,
+  wallet deposits are held, watchtower health flags it
+- markets expose their world reference (benchmark leg, FX source/age, calibration, fair value)
+- Trade screen World reference card; tests for providers, staleness, held deposits
+---
+ DEPLOY.md                            | 20 ++++++
+ public/app.js                        | 21 +++++++
+ public/styles.css                    |  7 +++
+ scripts/chain/wallet-engine.test.mjs |  1 +
+ scripts/deposits.test.mjs            |  3 +-
+ scripts/fx.test.mjs                  | 93 ++++++++++++++++++++++++++++
+ scripts/security.test.mjs            |  9 +--
+ src/api.js                           |  6 +-
+ src/engine.js                        | 67 +++++++++++++++++---
+ src/prices.js                        | 89 +++++++++++++++++++++++---
+ 10 files changed, 292 insertions(+), 24 deletions(-)
+ create mode 100644 scripts/fx.test.mjs
+
+diff --git a/DEPLOY.md b/DEPLOY.md
+index b6891ea..9eca28d 100644
+--- a/DEPLOY.md
++++ b/DEPLOY.md
+@@ -189,3 +189,23 @@ The first command is a dry run. Each address with at least $5 gets a small gas t
+ * **Solana (USDT-SOL)** still uses the pinned-address + TxID flow and Binance payouts. Native Solana wallets are the next step.
+ * The hot wallet pays on the networks above only. Moving value *between* networks needs a bridge, which is not included.
+ * Test on a testnet or with small amounts first. The code is verified against a local EVM chain and against `ethers`, but the public RPC nodes and real USDT contracts are the final check.
++
++## Exchange rate (USD/UGX) — no built-in rate
++
++Every conversion of real money (crypto deposits, withdrawals, wallet deposit credits) uses the USD/UGX rate from the price feed. **There is no hardcoded rate any more.** If there is no fresh rate, those actions stop with a clear message ("exchange rate temporarily unavailable"), wallet deposits are *held* (never lost, never credited at a guess) and the Watchtower health list says so. A rate older than 6 hours (`AGRO_FX_MAX_AGE_MIN`) counts as unavailable.
++
++| Variable | Purpose |
++|---|---|
++| `AGRO_FX_PROVIDER` | `openexchangerates`, `exchangerate-api` or `custom`. Without it the free open.er-api.com feed is the only source |
++| `AGRO_FX_API_KEY` | Key for the licensed provider |
++| `AGRO_FX_URL`, `AGRO_FX_PATH`, `AGRO_FX_HEADER` | For `custom`: an https URL, the JSON path to the rate (default `rates.UGX`), optional `Name: value` header |
++| `AGRO_FX_FREE_FALLBACK` | `0` = never use the free feed (default: it is a fallback and a cross-check) |
++| `AGRO_FX_MIN`, `AGRO_FX_MAX` | Plausible range; rates outside it are rejected (default 1500–8000) |
++| `AGRO_FX_BOOTSTRAP_USDUGX` | Optional rate for the very first boot only, before the first feed result |
++| `AGRO_FX_MAX_AGE_MIN` | How old a rate may be before money movement stops (default 360) |
++
++With a licensed provider set, the free feed is still fetched as a cross-check: if the two disagree by more than 3% the admins are notified. A rate that jumps more than the sanity band still pauses deposits, as before.
++
++Users now see a **World reference** card on the Trade screen: the world futures benchmark, the USD/UGX rate and its source, the local calibration, AGROTRADE's fair value and how far the quote is from it.
++
++`AGRO_PRICE_OFFLINE=1` (development and tests only) uses `AGRO_FX_FALLBACK_USDUGX` (default 3700). Never set it in production.
+diff --git a/public/app.js b/public/app.js
+index c805f4a..11a2fe4 100644
+--- a/public/app.js
++++ b/public/app.js
+@@ -821,6 +821,7 @@ function viewTrade(el, isUpdate) {
+         <div class="muted chart-cap" id="chart-caption"></div>
+       </div>
+       <div class="stats24" id="stats24"></div>
++      <div class="card ref-card" id="ref-card"></div>
+       <div class="card pos-card-wrap"><div class="row"><h3 id="pos-list-title">Open positions</h3><span class="muted u11" id="pos-range"></span></div><div id="pos-list"></div></div>
+       <div class="card"><h3>Pending orders</h3><div id="order-list"></div></div>
+       </div>
+@@ -1061,6 +1062,25 @@ function renderPairbar() {
+   if (act && act.scrollIntoView) act.scrollIntoView({ block: 'nearest', inline: 'center' });
+ }
+ 
++function renderRefCard(m) {
++  const box = $('#ref-card');
++  if (!box || !m.ref) return;
++  const r = m.ref;
++  const row = (k, v, cls = '') => `<div class="ref-row"><span>${k}</span><b class="${cls}">${v}</b></div>`;
++  const b = r.base || {};
++  const dev = r.fairUgx > 0 ? ((m.priceUgx / r.fairUgx - 1) * 100) : 0;
++  const time = (t) => (t ? new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '\u2013');
++  const rows = [
++    b.usdPerKg ? row(`${esc(b.commodity)} world price`, `$${Number(b.usdPerKg).toFixed(3)} / kg <small class="muted">(${esc(b.symbol)})</small>`) : row(`${esc(b.commodity || m.base)} world price`, '<span class="muted">no world benchmark</span>'),
++    b.worldUgxPerKg ? row('World price in UGX', `${fmt(b.worldUgxPerKg, 0)} UGX / kg`) : '',
++    r.usdUgx ? row('USD / UGX', `${fmt(r.usdUgx, 2)} <small class="muted">${r.fxSource ? esc(r.fxSource) : ''}</small>`) : row('USD / UGX', '<span class="red">unavailable</span>'),
++    row('AGROTRADE fair value (local)', `${fmt(r.fairUgx, 2)} UGX`),
++    row('Quoted vs fair value', `${dev >= 0 ? '+' : '\u2212'}${Math.abs(dev).toFixed(2)}%`, Math.abs(dev) < 1 ? '' : (dev > 0 ? 'green' : 'red')),
++  ].join('');
++  setHtml(box, `<div class="row"><h3>World reference</h3><span class="mchip ${r.live ? 'live' : ''}">${r.live ? '<i class="live-dot"></i>Live' : 'Not live'} \u2022 ${time(r.asOf)}</span></div>${rows}
++    <p class="muted ref-note">World futures are wholesale benchmarks. AGROTRADE converts them to UGX and calibrates them to local farm-gate levels${b.factor ? ` (\u00d7${b.factor})`: ''}; the house then quotes around that fair value.</p>`);
++}
++
+ function updateTradeHeader() {
+   const m = S.markets.find((x) => x.id === S.selectedPair);
+   if (!m) return;
+@@ -1084,6 +1104,7 @@ function updateTradeHeader() {
+     setHtml(st, cell('trend-up', '24H High', fmt(hi, 2)) + cell('trend-down', '24H Low', fmt(lo, 2))
+       + cell('chart', '24H Volume', money(m.volume24h || 0)) + cell(up ? 'trend-up' : 'trend-down', '24H Change', `${up ? '+' : '\u2212'}${Math.abs(m.change24h).toFixed(2)}%`, up ? 'green' : 'red'));
+   }
++  renderRefCard(m);
+   renderPairbar();
+   if (m._flash) { flash(priceEl, m._flash); m._flash = null; }
+ }
+diff --git a/public/styles.css b/public/styles.css
+index ae435e9..594466c 100644
+--- a/public/styles.css
++++ b/public/styles.css
+@@ -935,3 +935,10 @@ body.chart-fs { overflow: hidden; }
+ /* native wallet deposit card */
+ .dep-mine { padding: 14px; background: var(--active-bg); border: 1px solid var(--green); border-radius: 14px; box-shadow: var(--glow); }
+ .net-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
++
++/* world reference card */
++.ref-card { padding: 14px; border-color: var(--card-edge); }
++.ref-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent); font-size: 14px; }
++.ref-row > span { color: var(--muted); }
++.ref-row b { text-align: right; font-weight: 700; }
++.ref-note { margin-top: 10px; font-size: 12px; line-height: 1.5; }
+diff --git a/scripts/chain/wallet-engine.test.mjs b/scripts/chain/wallet-engine.test.mjs
+index 44247bf..24a4f42 100644
+--- a/scripts/chain/wallet-engine.test.mjs
++++ b/scripts/chain/wallet-engine.test.mjs
+@@ -9,6 +9,7 @@ import { ethers } from 'ethers';
+ import { startChain } from './helpers/evmchain.mjs';
+ 
+ process.env.AGROTRADE_STATE = join(mkdtempSync(join(tmpdir(), 'agro-we-')), 'state.json');
++process.env.AGRO_FX_BOOTSTRAP_USDUGX = '3700';   // the test states its rate: production has no built-in one
+ process.env.AGRO_CRYPTO_OFFLINE = '1';          // the test drives the scanner/monitor by hand
+ process.env.AGRO_HOT_MAX_TX_USD = '300';
+ process.env.AGRO_HOT_DAILY_USD = '500';
+diff --git a/scripts/deposits.test.mjs b/scripts/deposits.test.mjs
+index 4e928e8..98f8cf6 100644
+--- a/scripts/deposits.test.mjs
++++ b/scripts/deposits.test.mjs
+@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
+ import { createRequire } from 'node:module';
+ 
+ const require = createRequire(import.meta.url);
++process.env.AGRO_FX_BOOTSTRAP_USDUGX = '3700'; // tests state their rate; production has no built-in one
+ process.env.AGRO_DEPOSIT_ADDRESS_BEP20 = '0x' + 'd'.repeat(40); // test-only addresses: nothing is compiled into the server
+ process.env.AGRO_DEPOSIT_ADDRESS_XLAYER = '0x' + 'c'.repeat(40);
+ process.env.AGRO_DEPOSIT_ADDRESS_SOL = '1'.repeat(44);
+@@ -130,7 +131,7 @@ test('a rejected deposit does not burn the TxID and an invalid hash is rejected
+   const e = makeEngine();
+   const u = makeUser(e, 1_000_000);
+   e.state.priceFeed = e.state.priceFeed || {};
+-  e.state.priceFeed.usdUgx = 3700;
++  e.state.priceFeed.usdUgx = 3700; e.state.priceFeed.fxAt = Date.now();
+ 
+   const over = e.requestCryptoDeposit(u, { asset: 'USDT-BEP20', txHash: HASH, amountUsd: 20 }); // 74,000 UGX > 50,000 cap
+   assert.match(over.error, /Daily deposit limit/);
+diff --git a/scripts/fx.test.mjs b/scripts/fx.test.mjs
+new file mode 100644
+index 0000000..8a688fd
+--- /dev/null
++++ b/scripts/fx.test.mjs
+@@ -0,0 +1,93 @@
++// FX safety: no hardcoded production rate, stale/missing rates stop money, licensed provider + cross-check.
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { createRequire } from 'node:module';
++import { mkdtempSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++
++process.env.AGROTRADE_STATE = join(mkdtempSync(join(tmpdir(), 'agro-fx-')), 'state.json');
++process.env.AGRO_DEPOSIT_ADDRESS_BEP20 = '0x' + 'd'.repeat(40);
++delete process.env.AGRO_PRICE_OFFLINE;               // production behaviour: no built-in rate
++delete process.env.AGRO_FX_BOOTSTRAP_USDUGX;
++const require = createRequire(import.meta.url);
++const prices = require('../src/prices.js');
++const { Engine } = require('../src/engine.js');
++
++const env = (o) => ({ AGRO_FX_FREE_FALLBACK: '1', ...o });
++const http = (map) => async (url) => {
++  const k = Object.keys(map).find((x) => url.includes(x));
++  if (!k) throw new Error('no route ' + url);
++  if (map[k] instanceof Error) throw map[k];
++  return map[k];
++};
++const FREE = 'open.er-api.com';
++
++test('licensed provider is preferred; the free feed becomes a cross-check', async () => {
++  prices.setHttpForTests(http({ 'openexchangerates.org': { rates: { UGX: 3650.5 } }, [FREE]: { rates: { UGX: 3660 } } }));
++  const r = await prices.fetchFxDetailed(env({ AGRO_FX_PROVIDER: 'openexchangerates', AGRO_FX_API_KEY: 'k' }));
++  assert.equal(r.rate, 3650.5); assert.equal(r.source, 'openexchangerates');
++  assert.ok(Math.abs(r.crossCheck.deltaPct) < 1);
++  prices.setHttpForTests(http({ 'v6.exchangerate-api.com': { conversion_rate: 3700 }, [FREE]: { rates: { UGX: 3300 } } }));
++  const r2 = await prices.fetchFxDetailed(env({ AGRO_FX_PROVIDER: 'exchangerate-api', AGRO_FX_API_KEY: 'k' }));
++  assert.equal(r2.rate, 3700); assert.ok(r2.crossCheck.deltaPct < -3, 'a big disagreement is reported');
++  prices.setHttpForTests(http({ 'fx.example.com': { data: { quote: { UGX: 3701 } } } }));
++  const r3 = await prices.fetchFxDetailed(env({ AGRO_FX_PROVIDER: 'custom', AGRO_FX_URL: 'https://fx.example.com/x', AGRO_FX_PATH: 'data.quote.UGX', AGRO_FX_FREE_FALLBACK: '0' }));
++  assert.equal(r3.rate, 3701);
++});
++
++test('falls back to the free feed when the licensed provider fails, unless told not to', async () => {
++  prices.setHttpForTests(http({ 'openexchangerates.org': new Error('HTTP 401'), [FREE]: { rates: { UGX: 3720 } } }));
++  const r = await prices.fetchFxDetailed(env({ AGRO_FX_PROVIDER: 'openexchangerates', AGRO_FX_API_KEY: 'k' }));
++  assert.equal(r.rate, 3720); assert.match(r.source, /licensed provider failed/);
++  await assert.rejects(() => prices.fetchFxDetailed(env({ AGRO_FX_PROVIDER: 'openexchangerates', AGRO_FX_API_KEY: 'k', AGRO_FX_FREE_FALLBACK: '0' })), /FX unavailable/);
++});
++
++test('garbage rates are rejected, not used', async () => {
++  for (const bad of [0, -5, 37, 3_700_000, 'abc', null]) {
++    prices.setHttpForTests(http({ [FREE]: { rates: { UGX: bad } } }));
++    await assert.rejects(() => prices.fetchFxDetailed(env({})), /FX unavailable/, String(bad));
++  }
++});
++
++test('engine: no rate => no conversion; stale rate => no conversion; fresh rate => works', async () => {
++  const eng = new Engine();
++  assert.equal(eng.fxRateOrNull(), null, 'nothing hardcoded in production');
++  assert.equal(eng.fxUnavailable(), true);
++  const u = { id: 'u1', username: 'amy', role: 'user', balance: 0, txs: [], phraseHashes: ['x'], kycLevel: 1 };
++  eng.state.users.u1 = u;
++  assert.match(eng.requestCryptoDeposit(u, { asset: 'USDT-BEP20', amountUsd: 20, txHash: '0x' + 'a'.repeat(64) }).error || '', /exchange rate is temporarily unavailable/i);
++  eng.applyUsdUgxRate(3700);
++  assert.equal(eng.fxRateOrNull(), 3700);
++  eng.state.priceFeed.fxAt = Date.now() - 7 * 3600_000;          // 7h old
++  assert.equal(eng.fxRateOrNull(), null, 'stale after 6h');
++  assert.equal(eng.usdUgxRate(), 3700, 'display still shows the last known rate');
++  eng.state.priceFeed.fxAt = Date.now() - 60_000;
++  assert.equal(eng.fxRateOrNull(), 3700);
++});
++
++test('wallet deposits are held (not mis-credited, not lost) while there is no rate, then credited', () => {
++  const eng = new Engine();
++  const u = { id: 'u2', username: 'bob', role: 'user', balance: 0, txs: [], phraseHashes: ['x'], walletIndex: 0 };
++  eng.state.users.u2 = u;
++  const tr = { txHash: '0x' + 'b'.repeat(64), logIndex: 3, usd: 50, units: 50n * 10n ** 18n, from: '0x' + '1'.repeat(40), to: '0x' + '2'.repeat(40) };
++  eng.creditWalletTransfer('USDT-BEP20', tr, u);
++  assert.equal(u.balance, 0);
++  assert.equal(eng.state.wallet.held.length, 1);
++  eng.applyUsdUgxRate(3600);
++  eng.releaseHeldWalletDeposits();
++  assert.equal(u.balance, 50 * 3600, 'credited at the rate that exists when it is released');
++  assert.equal(eng.state.wallet.held.length, 0);
++});
++
++test('markets expose their world reference for transparency', () => {
++  const eng = new Engine();
++  eng.applyUsdUgxRate(3700);
++  eng.state.priceFeed.world = { MAIZE: { symbol: 'ZC=F', usdPerKg: 0.2, ugxPerKg: 740, marketTime: 1 } };
++  eng.state.priceFeed.factors = { MAIZE: 1.62 };
++  const m = Object.values(eng.state.markets).find((x) => x.base === 'MAIZE');
++  const ref = eng.marketReference(m);
++  assert.equal(ref.base.symbol, 'ZC=F'); assert.equal(ref.base.usdPerKg, 0.2); assert.equal(ref.base.factor, 1.62);
++  assert.equal(ref.usdUgx, 3700); assert.ok(ref.fairUgx > 0);
++  assert.equal(ref.quote.symbol, null, 'a leg with no world benchmark says so instead of inventing one');
++});
+diff --git a/scripts/security.test.mjs b/scripts/security.test.mjs
+index 85358b2..2eff6eb 100644
+--- a/scripts/security.test.mjs
++++ b/scripts/security.test.mjs
+@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
+ import { createRequire } from 'node:module';
+ import { createHash } from 'node:crypto';
+ 
++process.env.AGRO_FX_BOOTSTRAP_USDUGX = '3700'; // tests state their rate; production has no built-in one
+ process.env.AGRO_DEPOSIT_ADDRESS_BEP20 = '0x' + 'e'.repeat(40); // env-pinned before modules load
+ 
+ const require = createRequire(import.meta.url);
+@@ -71,7 +72,7 @@ test('kill switches block deposits and withdrawals independently', () => {
+   assert.match(w.error, /Withdrawals are temporarily paused/);
+   e.state.moneyFlags.withdrawalsPaused = false;
+   e.state.priceFeed = e.state.priceFeed || {};
+-  e.state.priceFeed.usdUgx = 3700;
++  e.state.priceFeed.usdUgx = 3700; e.state.priceFeed.fxAt = Date.now();
+   const ok = e.requestCryptoWithdrawal(u, { asset: 'USDT-BEP20', address: '0x' + 'b'.repeat(40), amountUsd: 10 });
+   assert.equal(ok.error, undefined);
+ });
+@@ -80,7 +81,7 @@ test('withdrawals are held for 24h after a first deposit', () => {
+   const e = makeEngine();
+   const u = makeUser(e, 'usr_u2');
+   e.state.priceFeed = e.state.priceFeed || {};
+-  e.state.priceFeed.usdUgx = 3700;
++  e.state.priceFeed.usdUgx = 3700; e.state.priceFeed.fxAt = Date.now();
+   u.firstDepositAt = Date.now() - 3600_000; // deposited 1h ago
+   const blocked = e.requestCryptoWithdrawal(u, { asset: 'USDT-BEP20', address: '0x' + 'b'.repeat(40), amountUsd: 10 });
+   assert.match(blocked.error, /24 hours/);
+@@ -94,7 +95,7 @@ test('the global daily payout cap stops new withdrawals', () => {
+   const u = makeUser(e, 'usr_u3');
+   u.firstDepositAt = Date.now() - 25 * 3600_000;
+   e.state.priceFeed = e.state.priceFeed || {};
+-  e.state.priceFeed.usdUgx = 3700;
++  e.state.priceFeed.usdUgx = 3700; e.state.priceFeed.fxAt = Date.now();
+   e.state.withdrawals.push({ userId: 'other', amount: PAYOUT_DAILY_CAP_UGX, status: 'paid', createdAt: Date.now() });
+   const w = e.requestCryptoWithdrawal(u, { asset: 'USDT-BEP20', address: '0x' + 'b'.repeat(40), amountUsd: 50 });
+   assert.match(w.error, /payout cap/);
+@@ -107,7 +108,7 @@ test('a large withdrawal raises an instant admin alert', () => {
+   makeUser(e, 'usr_admin4', 'admin');
+   u.firstDepositAt = Date.now() - 25 * 3600_000;
+   e.state.priceFeed = e.state.priceFeed || {};
+-  e.state.priceFeed.usdUgx = 3700;
++  e.state.priceFeed.usdUgx = 3700; e.state.priceFeed.fxAt = Date.now();
+   const r = e.requestCryptoWithdrawal(u, { asset: 'USDT-BEP20', address: '0x' + 'b'.repeat(40), amountUsd: 400 }); // 1.48M UGX
+   assert.equal(r.error, undefined);
+   assert.ok((e.state.auditLog || []).some((a) => a.action === 'withdrawal_large'));
+diff --git a/src/api.js b/src/api.js
+index 388f3a6..beb2062 100644
+--- a/src/api.js
++++ b/src/api.js
+@@ -519,6 +519,7 @@ class Api {
+           houseInventoryUgx: round(m.houseInvBase * m.thetaUgx, 0),
+           change24h: round(change24h, 2),
+           shock: this.engine.freshShock(m),
++          ref: this.engine.marketReference(m),
+           volume24h: round(m.volumeUgx24h, 0),
+           lpTotalUgx: m.lp.totalUgx,
+           sparkline: m.tickHistory.slice(-60).map((p) => p.p),
+@@ -890,7 +891,9 @@ class Api {
+         if (!isValidAddress(asset, address)) return this.bad('That does not look like a valid wallet address for this network');
+         const amountUsd = round(Number(body.amountUsd) || 0, 2);
+         if (!(amountUsd >= 10)) return this.bad('Minimum crypto withdrawal is 10 USD');
+-        const amountUgx = round(amountUsd * this.engine.usdUgxRate(), 2);
++        const fxNow = this.engine.fxRateOrNull();
++        if (!fxNow) return this.bad('The exchange rate is temporarily unavailable \u2014 please try again in a few minutes');
++        const amountUgx = round(amountUsd * fxNow, 2);
+         if (me.balance < amountUgx) return this.bad('Insufficient balance');
+         const txnId = newId('txn');
+         const c = this.createChallenge(me.id, 'withdrawal', { txnId, amount: amountUgx, crypto: true, walletId: me.activeWalletId });
+@@ -1017,6 +1020,7 @@ class Api {
+         if (this.engine.adminCount() < 2) health.push({ level: 'warn', msg: 'Only one admin account - two-admin approvals stay inactive until a second admin exists' });
+         if (s.priceFeed.offline) health.push({ level: 'warn', msg: 'World price feed is in offline mode - prices drift around the last reference' });
+         else if ((s.priceFeed.consecutiveErrors || 0) > 0) health.push({ level: 'warn', msg: `World price feed: ${s.priceFeed.consecutiveErrors} consecutive fetch error(s) - last: ${s.priceFeed.lastError || 'unknown'}` });
++        if (this.engine.fxUnavailable()) health.push({ level: 'warn', msg: 'No fresh USD/UGX rate - conversions, crypto deposits and withdrawals are blocked and wallet deposits are held until the FX feed recovers' });
+         if (s.priceFeed.rateSanityPaused) health.push({ level: 'warn', msg: 'FX sanity pause active - deposits are frozen at the last good USD/UGX rate' });
+         if (s.housePaused) health.push({ level: 'warn', msg: 'House equity floor tripped - trading is paused to protect the house' });
+         if (pendingDeposits > 0) health.push({ level: 'info', msg: `${pendingDeposits} deposit(s) awaiting review` });
+diff --git a/src/engine.js b/src/engine.js
+index a555624..f6d1e78 100644
+--- a/src/engine.js
++++ b/src/engine.js
+@@ -627,6 +627,26 @@ class Engine {
+     }
+   }
+ 
++  // What the world market says about a pair, for transparency: the benchmark legs,
++  // the local calibration, and where the AGROTRADE "fair value" comes from.
++  marketReference(m) {
++    const pf = this.state.priceFeed || {};
++    const leg = (sym) => {
++      const w = pf.world && pf.world[sym];
++      return w ? { commodity: sym, symbol: w.symbol, usdPerKg: w.usdPerKg, worldUgxPerKg: w.ugxPerKg, marketTime: w.marketTime || null, factor: pf.factors && pf.factors[sym] ? round(pf.factors[sym], 4) : null } : { commodity: sym, symbol: null };
++    };
++    return {
++      fairUgx: round(this.referenceUgx(m), 2),
++      base: leg(m.base),
++      quote: leg(m.quote),
++      usdUgx: this.fxRateOrNull(),
++      fxSource: pf.fxSource || null,
++      fxAgeMin: pf.fxAt ? Math.round((now() - pf.fxAt) / 60000) : null,
++      asOf: pf.lastOkAt || null,
++      live: !!(pf.enabled && !pf.offline && pf.lastOkAt),
++    };
++  }
++
+   referenceUgx(m) {
+     const base = this.state.commodities[m.base];
+     return base ? base.refUgx : m.thetaSeedUgx;
+@@ -1746,11 +1766,27 @@ class Engine {
+   // submit the transaction hash. Every deposit is operator-verified in
+   // Watchtower before it is credited.
+   // --------------------------------------------------------------------------
+-  usdUgxRate() {
++  // The rate that money may be converted at, or null when there is no trustworthy one.
++  // There is deliberately NO hardcoded production fallback: with no fresh rate, money
++  // movement that needs a conversion stops (and held deposits wait) instead of guessing.
++  //   AGRO_FX_MAX_AGE_MIN       how old a rate may be (default 360 = 6h)
++  //   AGRO_FX_BOOTSTRAP_USDUGX  optional rate for the very first boot, before any feed result
++  //   dev/test (AGRO_PRICE_OFFLINE=1): AGRO_FX_FALLBACK_USDUGX, default 3700
++  fxRateOrNull() {
+     const f = this.state.priceFeed || {};
+-    return f.usdUgx > 0 ? f.usdUgx : 3700; // code fallback until the FX feed lands
++    if (PRICE_FEED_OFFLINE) return Number(process.env.AGRO_FX_FALLBACK_USDUGX) > 0 ? Number(process.env.AGRO_FX_FALLBACK_USDUGX) : (f.usdUgx > 0 ? f.usdUgx : 3700);
++    if (!(f.usdUgx > 0)) return Number(process.env.AGRO_FX_BOOTSTRAP_USDUGX) > 0 ? Number(process.env.AGRO_FX_BOOTSTRAP_USDUGX) : null;
++    const maxAge = (Number(process.env.AGRO_FX_MAX_AGE_MIN) > 0 ? Number(process.env.AGRO_FX_MAX_AGE_MIN) : 360) * 60_000;
++    return now() - (f.fxAt || f.lastOkAt || 0) > maxAge ? null : f.usdUgx;
++  }
++
++  // For display only (never for moving money): the latest rate we have, even if stale.
++  usdUgxRate() {
++    return this.fxRateOrNull() || (this.state.priceFeed && this.state.priceFeed.usdUgx) || 0;
+   }
+ 
++  fxUnavailable() { return !this.fxRateOrNull(); }
++
+   rateSanityPaused() {
+     const f = this.state.priceFeed || {};
+     return !!f.rateSanityPaused;
+@@ -1773,6 +1809,7 @@ class Engine {
+     }
+     f.usdUgx = r;
+     f.lastGoodUsdUgx = r;
++    f.fxAt = now();
+     f.rateSanityPaused = false;
+   }
+ 
+@@ -1812,6 +1849,9 @@ class Engine {
+     if (this.rateSanityPaused()) {
+       return { error: 'Deposits are paused — the USD/UGX rate moved abnormally fast. The operator has been alerted.' };
+     }
++    if (this.fxUnavailable()) {
++      return { error: 'The exchange rate is temporarily unavailable — please try again in a few minutes' };
++    }
+     const usd = round(Number(amountUsd) || 0, 2);
+     if (usd < 5) return { error: 'Minimum crypto deposit is 5 USD' };
+     const hash = String(txHash || '').trim();
+@@ -1888,8 +1928,10 @@ class Engine {
+       this.save();
+       return;
+     }
+-    const credited = round(r.amountUsd * this.usdUgxRate(), 2);
+-    if (credited + 1 < d.amountUsd * this.usdUgxRate() * 0.99) {
++    const fx = this.fxRateOrNull();
++    if (!fx) return;                                    // no trustworthy rate: stay pending, retry next cycle
++    const credited = round(r.amountUsd * fx, 2);
++    if (credited + 1 < d.amountUsd * fx * 0.99) {
+       const declaredUsd = d.amountUsd;
+       d.amountUsd = round(r.amountUsd, 2);
+       d.amount = credited; // approving this deposit must credit what actually arrived, not what was declared
+@@ -1959,7 +2001,8 @@ class Engine {
+     if (!isValidAddress(asset, addr)) return { error: `That does not look like a valid ${cfg.network} address` };
+     const usd = round(Number(amountUsd) || 0, 2);
+     if (usd < CRYPTO_WITHDRAW_MIN_USD) return { error: `Minimum crypto withdrawal is ${CRYPTO_WITHDRAW_MIN_USD} USD` };
+-    const usdUgx = this.usdUgxRate();
++    if (this.fxUnavailable()) return { error: 'The exchange rate is temporarily unavailable — please try again in a few minutes' };
++    const usdUgx = this.fxRateOrNull();
+     const amountUgx = round(usd * usdUgx, 2);
+     const cap = this.kycLimitUgx(user, 'withdraw');
+     if (this.dailyFlowUgx(user, 'withdraw') + amountUgx > cap) {
+@@ -2267,7 +2310,7 @@ class Engine {
+   releaseHeldWalletDeposits() {
+     const ws = this.walletState();
+     if (!ws.held || !ws.held.length) return;
+-    if ((this.state.moneyFlags && this.state.moneyFlags.depositsPaused) || this.rateSanityPaused()) return;
++    if ((this.state.moneyFlags && this.state.moneyFlags.depositsPaused) || this.rateSanityPaused() || this.fxUnavailable()) return;
+     const held = ws.held.splice(0);
+     for (const h of held) {
+       const u = this.state.users[h.userId];
+@@ -2285,7 +2328,7 @@ class Engine {
+     if (!user) return;
+     // The money is already on-chain, so it can't be refused \u2014 but it must not be credited at a
+     // suspect rate or while the operator has deposits paused. Hold it and credit when that clears.
+-    if ((this.state.moneyFlags && this.state.moneyFlags.depositsPaused) || this.rateSanityPaused()) {
++    if ((this.state.moneyFlags && this.state.moneyFlags.depositsPaused) || this.rateSanityPaused() || this.fxUnavailable()) {
+       const ws0 = this.walletState();
+       ws0.held = ws0.held || [];
+       ws0.held.push({ asset, tr: { ...tr, units: String(tr.units) }, userId: user.id, t: now() });
+@@ -2302,7 +2345,7 @@ class Engine {
+       this.save();
+       return;
+     }
+-    const credited = round(tr.usd * this.usdUgxRate(), 2);
++    const credited = round(tr.usd * this.fxRateOrNull(), 2);
+     const d = {
+       id: newId('dep'), userId: user.id, username: user.username, method: 'crypto', asset, amountUsd: tr.usd, amount: credited,
+       txHash: tr.txHash, logIndex: tr.logIndex, from: tr.from, native: true, status: 'approved', autoVerified: true,
+@@ -3123,6 +3166,14 @@ class Engine {
+     try {
+       const feed = await fetchFeed();
+       this.applyUsdUgxRate(feed.usdUgx);
++      f.fxSource = feed.fxSource || f.fxSource || null;
++      if (feed.fxCrossCheck && Math.abs(feed.fxCrossCheck.deltaPct) > 3) {
++        if (!f.fxMismatchAt || now() - f.fxMismatchAt > 6 * 3600_000) {
++          f.fxMismatchAt = now();
++          this.audit('fx_crosscheck', 'system', `licensed ${feed.usdUgx} vs free ${feed.fxCrossCheck.freeRate} (${feed.fxCrossCheck.deltaPct}%)`);
++          this.notifyAdmins(`AGROTRADE: the two USD/UGX sources disagree by ${feed.fxCrossCheck.deltaPct}% (licensed ${feed.usdUgx}, free ${feed.fxCrossCheck.freeRate}). Check the FX provider.`);
++        }
++      }
+       f.world = feed.world;
+       f.lastOkAt = now();
+       f.lastError = null;
+diff --git a/src/prices.js b/src/prices.js
+index 23950e6..20e5086 100644
+--- a/src/prices.js
++++ b/src/prices.js
+@@ -24,18 +24,86 @@ const FEED = {
+   RICE:     { symbol: 'ZR=F', unit: 'cwt', kgPerUnit: 45.3592 },
+ };
+ 
+-async function getJson(url, timeoutMs = 8000) {
+-  const res = await fetch(url, { headers: UA, signal: AbortSignal.timeout(timeoutMs) });
++async function getJson(url, timeoutMs = 8000, extraHeader) {
++  const headers = { ...UA };
++  if (extraHeader && String(extraHeader).includes(':')) { const k = String(extraHeader).split(':')[0].trim(); headers[k] = String(extraHeader).slice(String(extraHeader).indexOf(':') + 1).trim(); }
++  const res = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+   if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+   return res.json();
+ }
+ 
+-async function fetchUsdUgx() {
+-  const j = await getJson('https://open.er-api.com/v6/latest/USD');
+-  const rate = j && j.rates && j.rates.UGX;
+-  if (!rate || !(rate > 0)) throw new Error('UGX rate missing from FX response');
+-  return rate;
++// ---- FX (USD/UGX) --------------------------------------------------------------
++// Preferred: a licensed provider, chosen with AGRO_FX_PROVIDER:
++//   openexchangerates   needs AGRO_FX_API_KEY
++//   exchangerate-api    needs AGRO_FX_API_KEY
++//   custom              AGRO_FX_URL (+ AGRO_FX_PATH, default "rates.UGX", + optional AGRO_FX_HEADER "Name: value")
++// The free open.er-api.com feed is used as a cross-check when a licensed provider is set,
++// and as the primary source only when none is (disable with AGRO_FX_FREE_FALLBACK=0).
++// Rates outside AGRO_FX_MIN..AGRO_FX_MAX (default 1500..8000) are rejected as garbage.
++let httpGet = getJson;                                   // replaceable in tests
++function setHttpForTests(fn) { httpGet = fn || getJson; }
++
++const dig = (obj, path) => String(path).split('.').reduce((o, k) => (o == null ? o : o[k]), obj);
++function fxBounds(env) {
++  return { min: Number(env.AGRO_FX_MIN) > 0 ? Number(env.AGRO_FX_MIN) : 1500, max: Number(env.AGRO_FX_MAX) > 0 ? Number(env.AGRO_FX_MAX) : 8000 };
++}
++function checkRate(rate, env, label) {
++  const { min, max } = fxBounds(env);
++  const r = Number(rate);
++  if (!(r > 0)) throw new Error(`${label}: UGX rate missing`);
++  if (r < min || r > max) throw new Error(`${label}: rate ${r} is outside the plausible range ${min}-${max}`);
++  return r;
++}
++async function fetchFree(env) {
++  const j = await httpGet('https://open.er-api.com/v6/latest/USD');
++  return checkRate(j && j.rates && j.rates.UGX, env, 'open.er-api.com');
++}
++async function fetchLicensed(env) {
++  const prov = String(env.AGRO_FX_PROVIDER || '').toLowerCase();
++  const key = encodeURIComponent(env.AGRO_FX_API_KEY || '');
++  if (prov === 'openexchangerates') {
++    if (!key) throw new Error('AGRO_FX_API_KEY is not set');
++    const j = await httpGet(`https://openexchangerates.org/api/latest.json?app_id=${key}&symbols=UGX`);
++    return checkRate(j && j.rates && j.rates.UGX, env, 'openexchangerates');
++  }
++  if (prov === 'exchangerate-api') {
++    if (!key) throw new Error('AGRO_FX_API_KEY is not set');
++    const j = await httpGet(`https://v6.exchangerate-api.com/v6/${key}/pair/USD/UGX`);
++    return checkRate(j && j.conversion_rate, env, 'exchangerate-api');
++  }
++  if (prov === 'custom') {
++    if (!/^https:\/\//.test(env.AGRO_FX_URL || '')) throw new Error('AGRO_FX_URL must be an https URL');
++    const j = await httpGet(env.AGRO_FX_URL, 8000, env.AGRO_FX_HEADER);
++    return checkRate(dig(j, env.AGRO_FX_PATH || 'rates.UGX'), env, 'custom FX provider');
++  }
++  throw new Error(`unknown AGRO_FX_PROVIDER "${prov}"`);
++}
++// -> { rate, source, crossCheck?: { freeRate, deltaPct } }
++async function fetchFxDetailed(env = process.env) {
++  const licensed = !!env.AGRO_FX_PROVIDER;
++  const freeAllowed = env.AGRO_FX_FREE_FALLBACK !== '0';
++  const errors = [];
++  if (licensed) {
++    try {
++      const rate = await fetchLicensed(env);
++      const out = { rate, source: String(env.AGRO_FX_PROVIDER).toLowerCase() };
++      if (freeAllowed) {
++        try {
++          const free = await fetchFree(env);
++          const deltaPct = (free / rate - 1) * 100;
++          out.crossCheck = { freeRate: free, deltaPct: Number(deltaPct.toFixed(2)) };
++        } catch (e) { /* cross-check is best effort */ }
++      }
++      return out;
++    } catch (e) { errors.push(e.message); }
++  }
++  if (!licensed || freeAllowed) {
++    try { return { rate: await fetchFree(env), source: licensed ? 'open.er-api.com (licensed provider failed)' : 'open.er-api.com' }; }
++    catch (e) { errors.push(e.message); }
++  }
++  throw new Error(`FX unavailable: ${errors.join(' | ').slice(0, 200)}`);
+ }
++async function fetchUsdUgx(env = process.env) { return (await fetchFxDetailed(env)).rate; }
+ 
+ async function fetchWorldPrices() {
+   const out = {};
+@@ -61,10 +129,11 @@ async function fetchWorldPrices() {
+ // Returns { usdUgx, world } where world[SYMBOL].ugxPerKg is the raw world price
+ // converted to UGX/kg (before local calibration).
+ async function fetchFeed() {
+-  const usdUgx = await fetchUsdUgx();
++  const fx = await fetchFxDetailed();
++  const usdUgx = fx.rate;
+   const world = await fetchWorldPrices();
+   for (const c of Object.values(world)) c.ugxPerKg = Number((c.usdPerKg * usdUgx).toFixed(2));
+-  return { usdUgx: Number(usdUgx.toFixed(2)), world };
++  return { usdUgx: Number(usdUgx.toFixed(2)), world, fxSource: fx.source, fxCrossCheck: fx.crossCheck || null };
+ }
+ 
+-module.exports = { FEED, fetchFeed, fetchUsdUgx, fetchWorldPrices };
++module.exports = { FEED, fetchFeed, fetchUsdUgx, fetchFxDetailed, fetchWorldPrices, setHttpForTests };
+-- 
+2.43.0
+
+
+From 8f928082402d6f2317f61dacbf930068f2027755 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 10:08:30 +0000
+Subject: [PATCH 3/4] Wallet networks: accept USDT on 7 EVM networks with one
+ address, show the network everywhere
+
+- BNB Chain, X Layer, Ethereum, Polygon, Arbitrum, Optimism, Avalanche (AGRO_WALLET_NETWORKS)
+- every network verified on-chain at startup (chain id, token decimals, USD symbol) and retried;
+  failing networks stay off with a visible reason (admin panel + watchtower health)
+- deposits credited at each network's own decimals, labelled with the network in history,
+  notifications, admin views and the deposit screen (network chips with confirmations)
+- payouts per network (exact decimals), manual TxID flow closed for native networks
+- scanner runs networks in parallel; env names AGRO_<NAME>_RPC/_CONFIRMATIONS/_PAY_TOKEN
+- tests: multi-chain deposits (18 and 6 decimals), verification refusals, env selection, per-network payout
+---
+ DEPLOY.md                              |  28 ++++++-
+ public/app.js                          |  15 +++-
+ scripts/chain/helpers/evmchain.mjs     |   2 +-
+ scripts/chain/wallet-networks.test.mjs | 112 +++++++++++++++++++++++++
+ src/api.js                             |   6 +-
+ src/chaincheck.js                      |  22 +++++
+ src/engine.js                          |  30 +++++--
+ src/wallet/index.js                    |  82 ++++++++++++++----
+ 8 files changed, 262 insertions(+), 35 deletions(-)
+ create mode 100644 scripts/chain/wallet-networks.test.mjs
+
+diff --git a/DEPLOY.md b/DEPLOY.md
+index 9eca28d..267a1ca 100644
+--- a/DEPLOY.md
++++ b/DEPLOY.md
+@@ -134,9 +134,9 @@ The tool only writes a file (mode 0600); it never touches the live database. To
+ DATABASE_URL=... node scripts/verify-audit.mjs --db
+ ```
+ 
+-## Native wallets (BNB Chain + X Layer USDT)
++## Native wallets (USDT on many networks)
+ 
+-AGROTRADE can run its own wallets instead of Binance. Read this whole section before enabling it: **once the hot wallet key is on the server, a server breach can lose whatever float is in it.**
++AGROTRADE can run its own wallets instead of Binance. Every user gets **one personal address that works on every EVM network you switch on**, and the app always shows which network a deposit arrived on. Read this whole section before enabling it: **once the hot wallet key is on the server, a server breach can lose whatever float is in it.**
+ 
+ ### How the money is separated
+ 
+@@ -158,9 +158,29 @@ The server refuses to start if `AGRO_EVM_XPUB` is an `xprv` (a key that can spen
+ 4. Fund the hot wallet with a **small** amount of USDT and a little gas: **BNB** for BNB Chain and **OKB** for X Layer. The Admin wallet panel shows both balances.
+ 5. **Test with $5 on each network before announcing it.**
+ 
++### Networks
++
++Switch networks on with `AGRO_WALLET_NETWORKS` (comma separated; default `BEP20,XLAYER`):
++
++| Name | Network | Token (6 decimals unless noted) | Gas coin for payouts | Default confirmations |
++|---|---|---|---|---|
++| `BEP20` | BNB Chain | USDT (18 decimals) | BNB | 15 |
++| `XLAYER` | X Layer | USDT | OKB | 20 |
++| `ERC20` | Ethereum | USDT | ETH | 12 |
++| `POLYGON` | Polygon PoS | USDT | POL | 64 |
++| `ARBITRUM` | Arbitrum One | USDT | ETH | 30 |
++| `OPTIMISM` | Optimism | USDT | ETH | 30 |
++| `AVALANCHE` | Avalanche C-Chain | USDT | AVAX | 20 |
++
++Per network you can override `AGRO_<NAME>_RPC`, `AGRO_<NAME>_CONFIRMATIONS` and `AGRO_<NAME>_PAY_TOKEN` (e.g. `AGRO_POLYGON_RPC`). The default RPCs are free public nodes: for production use a dedicated provider (Alchemy, Infura, QuickNode) for the networks you enable.
++
++**Every network is verified on-chain at startup and every 5 minutes until it passes**: the RPC must report the right chain id, and the token must have the right decimals and a USD-style symbol. If not, that network stays **off**, the reason shows in the Admin wallet panel and the Watchtower health list, and nothing is routed through it. Check each contract address in the table above against the issuer's official list before you switch a network on, and start with one or two.
++
++Each enabled network needs its own gas coin in the hot wallet (see the table) if you pay withdrawals on it. Deposits need nothing. Sweeping is per network (`--asset USDT-POLYGON` etc.).
++
+ ### What users and admins see
+ 
+-* Each user gets one personal address (same on BNB Chain and X Layer). Deposits are credited automatically after 15 (BNB Chain) / 20 (X Layer) confirmations: no TxID needed. USDT only.
++* Each user gets one personal address, the same on every enabled network. The deposit screen lists the accepted networks as labelled chips; deposits are credited automatically once the network's confirmations are reached (no TxID needed), and history, notifications and the admin view name the network. USDT only.
+ * Under `AGRO_WALLET_MIN_DEPOSIT_USD` (default 1) a deposit is listed as dust and not credited. While deposits are paused, or the FX rate looks wrong, deposits are held and credited when that clears: they are never lost.
+ * A withdrawal is paid from **Admin ▸ Withdrawals ▸ Pay via AGROTRADE wallet**. With two or more admins, a second admin must approve first. The server signs, stores the signed transaction **before** broadcasting (so a crash can never double-pay), sends it, and settles the withdrawal automatically once the network confirms it. A payout that reverts or sticks raises an admin alert.
+ 
+@@ -186,7 +206,7 @@ The first command is a dry run. Each address with at least $5 gets a small gas t
+ 
+ ### Not covered yet
+ 
+-* **Solana (USDT-SOL)** still uses the pinned-address + TxID flow and Binance payouts. Native Solana wallets are the next step.
++* **Solana (USDT-SOL)** and **Tron (TRC20)** are not EVM networks and need their own wallet code. Solana still uses the pinned-address + TxID flow and Binance payouts; native Solana wallets are the next step, Tron after that.
+ * The hot wallet pays on the networks above only. Moving value *between* networks needs a bridge, which is not included.
+ * Test on a testnet or with small amounts first. The code is verified against a local EVM chain and against `ethers`, but the public RPC nodes and real USDT contracts are the final check.
+ 
+diff --git a/public/app.js b/public/app.js
+index 11a2fe4..0c5d0b5 100644
+--- a/public/app.js
++++ b/public/app.js
+@@ -3202,10 +3202,11 @@ function renderExternalAddresses() {
+     <div class="dep-net dep-mine">
+       <div class="row u55" ><b>Your personal USDT address</b><button class="btn small ghost" data-copy="${nat[0].id}">Copy</button></div>
+       <code class="u56">${esc(nat[0].address)}</code>
+-      <div class="net-chips">${nat.map((a) => `<span class="mchip">${esc(a.network)}${a.confirmations ? ` \u2022 ${a.confirmations} confirmations` : ''}</span>`).join('')}</div>
++      <div class="muted u10">Accepted networks \u2014 choose any of these in your exchange or wallet:</div>
++      <div class="net-chips">${nat.map((a) => `<span class="mchip net-chip">${esc(a.network)}${a.confirmations ? ` \u2022 ${a.confirmations} conf.` : ''}</span>`).join('')}</div>
+       <div class="qr-box u12" data-qrbox="${nat[0].id}"></div>
+       <button class="btn small ghost u57" data-qr="${nat[0].id}">\u2b07 Download QR code</button>
+-      <div class="muted u10">Works for USDT on ${nat.map((a) => esc(a.network)).join(' and ')} only. This address is yours alone \u2014 no TxID needed. Other coins or networks cannot be recovered.</div>
++      <div class="muted u10">Works for USDT on the networks above only. This address is yours alone \u2014 no TxID needed. Other coins or networks cannot be recovered.</div>
+     </div>` : '';
+   list.innerHTML = natCard + manual.map((a) => `
+     <div class="dep-net u54" >
+@@ -3240,12 +3241,19 @@ function renderExternalAddresses() {
+ }
+ 
+ function assetNetwork(id) {
+-  return ({ 'USDT-BEP20': 'BNB Chain', 'USDT-XLAYER': 'X Layer', 'USDT-SOL': 'Solana' })[id] || id || 'crypto';
++  const known = { 'USDT-BEP20': 'BNB Chain', 'USDT-XLAYER': 'X Layer', 'USDT-SOL': 'Solana', 'USDT-ERC20': 'Ethereum', 'USDT-POLYGON': 'Polygon', 'USDT-ARBITRUM': 'Arbitrum', 'USDT-OPTIMISM': 'Optimism', 'USDT-AVALANCHE': 'Avalanche' };
++  const live = (S.cryptoAssets || []).find((a) => a.id === id);
++  return (live && live.short) || known[id] || id || 'crypto';
+ }
+ 
+ const TX_HASH_RES = {
+   'USDT-BEP20': /^0x[0-9a-fA-F]{64}$/,
+   'USDT-XLAYER': /^0x[0-9a-fA-F]{64}$/,
++  'USDT-ERC20': /^0x[0-9a-fA-F]{64}$/,
++  'USDT-POLYGON': /^0x[0-9a-fA-F]{64}$/,
++  'USDT-ARBITRUM': /^0x[0-9a-fA-F]{64}$/,
++  'USDT-OPTIMISM': /^0x[0-9a-fA-F]{64}$/,
++  'USDT-AVALANCHE': /^0x[0-9a-fA-F]{64}$/,
+   'USDT-SOL': /^[1-9A-HJ-NP-Za-km-z]{32,88}$/,
+ };
+ 
+@@ -3844,6 +3852,7 @@ async function loadAdminWallet() {
+     setHtml(box, `
+       <div class="muted u11">Hot wallet ${r.hotAddress ? `<code class="u40">${esc(r.hotAddress)}</code>` : '(deposits only)'} • limits $${fmt(r.limits.perTxUsd)} per payout, $${fmt(r.limits.dailyUsd)} per day • sent today $${fmt(r.sentTodayUsd)}</div>
+       ${r.assets.map(row).join('')}
++      ${(r.networks || []).filter((n) => !n.ok).map((n) => `<div class="row u12"><b>${esc(n.label)}</b><span class="red">OFF \u2014 ${esc(n.error || 'not verified yet')}</span></div>`).join('')}
+       <div class="muted u11">${r.addressesIssued} user addresses issued${r.held ? ` • <b>${r.held} deposits held</b> while deposits are paused` : ''}${r.dust.length ? ` • ${r.dust.length} dust deposits not credited` : ''}</div>
+       ${r.inFlight.map((f) => `<div class="row u12"><span>${esc(f.id)} • $${fmt(f.usd)}</span><span class="badge ${f.state === 'failed' ? 'rejected' : 'pending'}">${esc(f.state)}</span></div>`).join('')}`);
+   } catch (e) { setHtml(box, `<p class="muted">${esc(e.message)}</p>`); }
+diff --git a/scripts/chain/helpers/evmchain.mjs b/scripts/chain/helpers/evmchain.mjs
+index 05dd4cd..21a46bf 100644
+--- a/scripts/chain/helpers/evmchain.mjs
++++ b/scripts/chain/helpers/evmchain.mjs
+@@ -20,7 +20,7 @@ contract TestUSDT {
+ export function compileToken() {
+   const out = JSON.parse(solc.compile(JSON.stringify({
+     language: 'Solidity', sources: { 'T.sol': { content: SRC } },
+-    settings: { outputSelection: { '*': { '*': ['abi', 'evm.bytecode.object'] } } },
++    settings: { evmVersion: 'paris', outputSelection: { '*': { '*': ['abi', 'evm.bytecode.object'] } } },
+   })));
+   if (out.errors && out.errors.some((e) => e.severity === 'error')) throw new Error(out.errors.map((e) => e.formattedMessage).join('\n'));
+   const c = out.contracts['T.sol'].TestUSDT;
+diff --git a/scripts/chain/wallet-networks.test.mjs b/scripts/chain/wallet-networks.test.mjs
+new file mode 100644
+index 0000000..3a3599c
+--- /dev/null
++++ b/scripts/chain/wallet-networks.test.mjs
+@@ -0,0 +1,112 @@
++// Many networks, one address: deposits arrive on different chains (different decimals),
++// are credited correctly and labelled with the network; payouts work per network;
++// a mis-configured network is refused instead of silently going live.
++import { test, after } from 'node:test';
++import assert from 'node:assert/strict';
++import { createRequire } from 'node:module';
++import { mkdtempSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { ethers } from 'ethers';
++import { startChain } from './helpers/evmchain.mjs';
++
++process.env.AGROTRADE_STATE = join(mkdtempSync(join(tmpdir(), 'agro-nets-')), 'state.json');
++process.env.AGRO_FX_BOOTSTRAP_USDUGX = '3700';
++process.env.AGRO_CRYPTO_OFFLINE = '1';
++const require = createRequire(import.meta.url);
++const { Engine } = require('../../src/engine.js');
++const { NativeWallet, defaultChains, enabledNetworks } = require('../../src/wallet/index.js');
++const { Api } = require('../../src/api.js');
++
++const account = ethers.HDNodeWallet.fromPhrase('test test test test test test test test test test test junk', undefined, "m/44'/60'/0'/0");
++const HOT = ethers.Wallet.createRandom();
++const BSC = 'USDT-BEP20', POLY = 'USDT-POLYGON';
++const bsc = await startChain({ port: 8620, chainId: 1337, decimals: 18 });
++const poly = await startChain({ port: 8621, chainId: 1338, decimals: 6 });
++after(() => { bsc.stop(); poly.stop(); });
++const cfg = (chain, extra = {}) => ({ chainId: chain.chainId, rpc: chain.url, decimals: chain.decimals, contracts: [chain.tokenAddress], payContract: chain.tokenAddress, confirmations: 2, nativeSymbol: 'GAS', maxGas: 200000, ...extra });
++const chains = { [BSC]: cfg(bsc, { label: 'BNB Chain (BEP20)', short: 'BNB Chain' }), [POLY]: cfg(poly, { label: 'Polygon (PoS)', short: 'Polygon' }) };
++const nw = new NativeWallet({ xpub: account.neuter().extendedKey, hotKey: HOT.privateKey, chains, requireVerify: true });
++const quiet = async (fn) => { const l = console.log, e = console.error; console.log = () => {}; console.error = () => {}; try { return await fn(); } finally { console.log = l; console.error = e; } };
++
++test('a network is offered only after it passes the on-chain checks', async () => {
++  assert.deepEqual(nw.assets(), [], 'nothing is live before verification');
++  await nw.verify();
++  assert.deepEqual(nw.assets().sort(), [BSC, POLY].sort());
++  assert.ok(nw.networkList().every((n) => n.ok));
++});
++
++test('mis-configured networks are refused, with a reason', async () => {
++  const bad = (override) => new NativeWallet({ xpub: account.neuter().extendedKey, requireVerify: true, chains: { [POLY]: cfg(poly, override) } });
++  for (const [what, override, re] of [
++    ['wrong chain id', { chainId: 56 }, /expected 56/],
++    ['wrong decimals', { decimals: 18 }, /has 6 decimals, expected 18/],
++    ['not a token', { contracts: [HOT.address], payContract: HOT.address }, /./],
++  ]) {
++    const w = bad(override); await w.verify();
++    assert.deepEqual(w.assets(), [], what);
++    assert.match(w.status[POLY].error, re, what);
++  }
++  const unreachable = new NativeWallet({ xpub: account.neuter().extendedKey, requireVerify: true, chains: { [POLY]: cfg(poly, { rpc: 'http://127.0.0.1:1' }) } });
++  await unreachable.verify();
++  assert.deepEqual(unreachable.assets(), [], 'an unreachable RPC keeps the network off (and is retried later)');
++});
++
++test('network selection from the environment', () => {
++  assert.deepEqual(enabledNetworks({}), ['USDT-BEP20', 'USDT-XLAYER'], 'default: the two original networks');
++  assert.deepEqual(enabledNetworks({ AGRO_WALLET_NETWORKS: 'bep20, erc20 ,POLYGON,nonsense' }), ['USDT-BEP20', 'USDT-ERC20', 'USDT-POLYGON']);
++  const c = defaultChains({ AGRO_WALLET_NETWORKS: 'ERC20,ARBITRUM,OPTIMISM,AVALANCHE', AGRO_ERC20_CONFIRMATIONS: '7' });
++  assert.deepEqual(Object.keys(c), ['USDT-ERC20', 'USDT-ARBITRUM', 'USDT-OPTIMISM', 'USDT-AVALANCHE']);
++  assert.equal(c['USDT-ERC20'].chainId, 1); assert.equal(c['USDT-ERC20'].confirmations, 7); assert.equal(c['USDT-ERC20'].decimals, 6);
++  assert.equal(c['USDT-AVALANCHE'].chainId, 43114); assert.equal(c['USDT-ARBITRUM'].chainId, 42161); assert.equal(c['USDT-OPTIMISM'].chainId, 10);
++  assert.equal(c['USDT-ERC20'].contracts[0], '0xdAC17F958D2ee523a2206206994597C13D831ec7');
++});
++
++const eng = new Engine();
++eng._nw = nw;
++const user = { id: 'usr_ann', username: 'ann', role: 'user', balance: 0, lockedMargin: 0, createdAt: Date.now(), txs: [], kycLevel: 0, phraseHashes: ['x'], positions: [] };
++eng.state.users[user.id] = user;
++const admin = { id: 'usr_admin', username: 'admin', role: 'admin' };
++let tick = 5_000_000;
++const scan = async () => { tick += 20_000; await quiet(() => eng.processWalletDeposits(tick)); };
++const pay = async () => { tick += 20_000; await quiet(() => eng.processWalletPayouts(tick)); };
++
++test('one address receives USDT on both networks; each is credited at its own decimals and labelled', async () => {
++  const addr = eng.walletDepositInfo(user).address;
++  await scan();                                              // fixes each network's cursor
++  await (await bsc.token.transfer(addr, ethers.parseUnits('30', 18))).wait();
++  await (await poly.token.transfer(addr, ethers.parseUnits('12.5', 6))).wait();
++  await bsc.mine(4); await poly.mine(4);
++  await scan(); await scan();
++  assert.equal(user.balance, Math.round((30 + 12.5) * 3700 * 100) / 100);
++  const deps = eng.state.deposits.filter((d) => d.userId === user.id);
++  assert.deepEqual(deps.map((d) => [d.asset, d.network, d.amountUsd]).sort(), [[BSC, 'BNB Chain (BEP20)', 30], [POLY, 'Polygon (PoS)', 12.5]].sort());
++  assert.ok(user.txs.some((t) => /BNB Chain/.test(t.note)) && user.txs.some((t) => /Polygon/.test(t.note)), 'history names the network');
++  assert.ok(eng.state.notifications.some((n) => /Polygon \(PoS\)/.test(JSON.stringify(n))), 'the notification names the network');
++});
++
++test('the wallet API lists every live network with the same personal address and its confirmations', async () => {
++  const api = new Api(eng); api.userFromToken = () => user;
++  const r = await api.handle({ method: 'GET', url: new URL('http://x/api/wallets'), headers: {}, socket: { remoteAddress: '127.0.0.1' } }, null, {});
++  assert.equal(r.status, 200);
++  const nets = r.json.assets.filter((a) => a.native);
++  assert.deepEqual(nets.map((a) => a.id).sort(), [BSC, POLY].sort());
++  assert.equal(new Set(nets.map((a) => a.address)).size, 1, 'one address for every network');
++  assert.ok(nets.every((a) => a.network && a.confirmations === 2));
++});
++
++test('payout on the 6-decimal network sends the exact amount; the manual TxID flow is closed for native networks', async () => {
++  await (await poly.token.transfer(HOT.address, ethers.parseUnits('500', 6))).wait();
++  await (await poly.deployer.sendTransaction({ to: HOT.address, value: ethers.parseEther('1') })).wait();
++  eng.state.treasury.balanceUgx = 1e9;
++  const usd = 20, amount = usd * 3700, fee = amount * 0.01;
++  const w = { id: 'wd_poly', userId: user.id, username: 'ann', method: 'crypto', asset: POLY, address: ethers.Wallet.createRandom().address, amountUsd: usd, amount, feeUgx: fee, netUgx: amount - fee, status: 'pending', createdAt: Date.now() };
++  eng.state.withdrawals.unshift(w); user.balance -= amount;
++  const r = await quiet(() => eng.autoPayCryptoWithdrawal(admin, w.id));
++  assert.equal(r.ok, true, r.error);
++  const sent = Math.round(usd * (w.netUgx / w.amount) * 100) / 100;
++  assert.equal(await poly.token.balanceOf(w.address), ethers.parseUnits(String(sent), 6), 'exact 6-decimal amount');
++  await poly.mine(4); await pay();
++  assert.equal(w.status, 'paid');
++  assert.match(eng.requestCryptoDeposit(user, { asset: POLY, txHash: '0x' + 'a'.repeat(64), amountUsd: 10 }).error, /credited automatically/i);
++});
+diff --git a/src/api.js b/src/api.js
+index beb2062..5ba0281 100644
+--- a/src/api.js
++++ b/src/api.js
+@@ -868,7 +868,7 @@ class Api {
+       const cfgs = require('./wallet').defaultChains();
+       const assets = this.engine.cryptoAssetInfo().map((a) => (native && native.assets.includes(a.id)
+         ? { ...a, address: native.address, pinnedByEnv: true, native: true, confirmations: (this.engine.nativeWallet.chains[a.id] || cfgs[a.id] || {}).confirmations }
+-        : a)).filter((a) => a.address);
++        : a)).filter((a) => a.address || a.payoutNative);
+       return this.ok({
+         assets,
+         native: native ? { address: native.address, assets: native.assets } : null,
+@@ -885,7 +885,7 @@ class Api {
+       }
+       if (body.method === 'crypto') {
+         const asset = String(body.asset || '');
+-        const configured = this.engine.cryptoAssetInfo().find((a) => a.id === asset && a.address);
++        const configured = this.engine.cryptoAssetInfo().find((a) => a.id === asset && (a.address || a.payoutNative));
+         if (!configured) return this.bad('This asset is not available for payouts yet — contact support');
+         const address = String(body.address || '').trim();
+         if (!isValidAddress(asset, address)) return this.bad('That does not look like a valid wallet address for this network');
+@@ -1020,6 +1020,8 @@ class Api {
+         if (this.engine.adminCount() < 2) health.push({ level: 'warn', msg: 'Only one admin account - two-admin approvals stay inactive until a second admin exists' });
+         if (s.priceFeed.offline) health.push({ level: 'warn', msg: 'World price feed is in offline mode - prices drift around the last reference' });
+         else if ((s.priceFeed.consecutiveErrors || 0) > 0) health.push({ level: 'warn', msg: `World price feed: ${s.priceFeed.consecutiveErrors} consecutive fetch error(s) - last: ${s.priceFeed.lastError || 'unknown'}` });
++        const nwv = this.engine.nativeWallet;
++        if (nwv) for (const n of nwv.networkList()) if (!n.ok) health.push({ level: 'warn', msg: `Wallet network ${n.label} is OFF: ${n.error || 'not verified yet'}` });
+         if (this.engine.fxUnavailable()) health.push({ level: 'warn', msg: 'No fresh USD/UGX rate - conversions, crypto deposits and withdrawals are blocked and wallet deposits are held until the FX feed recovers' });
+         if (s.priceFeed.rateSanityPaused) health.push({ level: 'warn', msg: 'FX sanity pause active - deposits are frozen at the last good USD/UGX rate' });
+         if (s.housePaused) health.push({ level: 'warn', msg: 'House equity floor tripped - trading is paused to protect the house' });
+diff --git a/src/chaincheck.js b/src/chaincheck.js
+index 34eb90f..30a0308 100644
+--- a/src/chaincheck.js
++++ b/src/chaincheck.js
+@@ -18,6 +18,7 @@ const ASSETS = {
+   'USDT-BEP20': {
+     name: 'USDT (Tether) — BNB Chain (BEP20)',
+     network: 'BNB Chain (BEP20)',
++    short: 'BNB Chain', key: 'BSC', chainId: 56, nativeSymbol: 'BNB', confirmations: 15, maxGas: 120_000,
+     auto: true,
+     explorer: (h) => `https://bscscan.com/tx/${h}`,
+     decimals: 18,
+@@ -27,6 +28,7 @@ const ASSETS = {
+   'USDT-XLAYER': {
+     name: 'USDT (Tether) — X Layer (OKX)',
+     network: 'X Layer',
++    short: 'X Layer', key: 'XLAYER', chainId: 196, nativeSymbol: 'OKB', confirmations: 20, maxGas: 250_000,
+     auto: true,
+     explorer: (h) => `https://www.oklink.com/xl/tx/${h}`,
+     decimals: 6,
+@@ -44,10 +46,29 @@ const ASSETS = {
+   },
+ };
+ 
++// More EVM networks. They are credited automatically through the user's personal
++// address (nativeOnly): there is no pinned address and no TxID form for them. Each one
++// is switched on with AGRO_WALLET_NETWORKS and verified on-chain at startup (chain id,
++// token decimals and symbol), so a wrong contract can never silently go live.
++const EVM_EXTRA = {
++  'USDT-ERC20': { name: 'USDT (Tether) — Ethereum (ERC20)', network: 'Ethereum (ERC20)', short: 'Ethereum', key: 'ETH', chainId: 1, nativeSymbol: 'ETH', confirmations: 12, maxGas: 150_000, decimals: 6,
++    rpc: process.env.AGRO_ETH_RPC || 'https://ethereum-rpc.publicnode.com', contracts: ['0xdAC17F958D2ee523a2206206994597C13D831ec7'], explorer: (h) => `https://etherscan.io/tx/${h}` },
++  'USDT-POLYGON': { name: 'USDT (Tether) — Polygon', network: 'Polygon (PoS)', short: 'Polygon', key: 'POLYGON', chainId: 137, nativeSymbol: 'POL', confirmations: 64, maxGas: 150_000, decimals: 6,
++    rpc: process.env.AGRO_POLYGON_RPC || 'https://polygon-bor-rpc.publicnode.com', contracts: ['0xc2132D05D31c914a87C6611C10748AEb04B58e8F'], explorer: (h) => `https://polygonscan.com/tx/${h}` },
++  'USDT-ARBITRUM': { name: 'USDT (Tether) — Arbitrum One', network: 'Arbitrum One', short: 'Arbitrum', key: 'ARBITRUM', chainId: 42161, nativeSymbol: 'ETH', confirmations: 30, maxGas: 1_500_000, decimals: 6,
++    rpc: process.env.AGRO_ARBITRUM_RPC || 'https://arbitrum-one-rpc.publicnode.com', contracts: ['0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9'], explorer: (h) => `https://arbiscan.io/tx/${h}` },
++  'USDT-OPTIMISM': { name: 'USDT (Tether) — Optimism', network: 'Optimism', short: 'Optimism', key: 'OPTIMISM', chainId: 10, nativeSymbol: 'ETH', confirmations: 30, maxGas: 400_000, decimals: 6,
++    rpc: process.env.AGRO_OPTIMISM_RPC || 'https://optimism-rpc.publicnode.com', contracts: ['0x94b008aA00579c1307B0EF2c499aD98a8ce58e58'], explorer: (h) => `https://optimistic.etherscan.io/tx/${h}` },
++  'USDT-AVALANCHE': { name: 'USDT (Tether) — Avalanche C-Chain', network: 'Avalanche C-Chain', short: 'Avalanche', key: 'AVALANCHE', chainId: 43114, nativeSymbol: 'AVAX', confirmations: 20, maxGas: 150_000, decimals: 6,
++    rpc: process.env.AGRO_AVALANCHE_RPC || 'https://avalanche-c-chain-rpc.publicnode.com', contracts: ['0x9702230A8Ea53601f5cD2dc00fDBc13d4dF4A8c7'], explorer: (h) => `https://snowtrace.io/tx/${h}` },
++};
++for (const [id, cfg] of Object.entries(EVM_EXTRA)) ASSETS[id] = { ...cfg, auto: true, nativeOnly: true };
++
+ const ADDRESS_RES = {
+   'USDT-BEP20': /^0x[a-fA-F0-9]{40}$/,
+   'USDT-XLAYER': /^0x[a-fA-F0-9]{40}$/,
+   'USDT-SOL': /^[1-9A-HJ-NP-Za-km-z]{32,44}$/,
++  ...Object.fromEntries(Object.keys(EVM_EXTRA).map((k) => [k, /^0x[a-fA-F0-9]{40}$/])),
+ };
+ 
+ function isValidAddress(asset, address) {
+@@ -60,6 +81,7 @@ const TX_RES = {
+   'USDT-BEP20': /^0x[0-9a-fA-F]{64}$/,
+   'USDT-XLAYER': /^0x[0-9a-fA-F]{64}$/,
+   'USDT-SOL': /^[1-9A-HJ-NP-Za-km-z]{32,88}$/,
++  ...Object.fromEntries(Object.keys(EVM_EXTRA).map((k) => [k, /^0x[0-9a-fA-F]{64}$/])),
+ };
+ 
+ function isValidTxHash(asset, hash) {
+diff --git a/src/engine.js b/src/engine.js
+index f6d1e78..35a26d4 100644
+--- a/src/engine.js
++++ b/src/engine.js
+@@ -1834,13 +1834,17 @@ class Engine {
+       auto: cfg.auto,
+       address: depositAddress(id) || this.state.cryptoWallets[id] || DEFAULT_CRYPTO_WALLETS[id] || null,
+       pinnedByEnv: !!depositAddress(id),
+-    }));
++      nativeOnly: !!cfg.nativeOnly,
++      short: cfg.short || cfg.network,
++      payoutNative: !!(this.nativeWallet && this.nativeWallet.payoutsEnabled && this.nativeWallet.supports(id)),
++    })).filter((a) => !a.nativeOnly || (this.nativeWallet && this.nativeWallet.supports(a.id)));
+   }
+ 
+   requestCryptoDeposit(user, { asset, txHash, amountUsd }) {
+     if (user.demo) return { error: 'Demo accounts cannot move real money — create a real account to deposit' };
+     const cfg = CRYPTO_ASSETS[asset];
+     if (!cfg) return { error: 'Unsupported asset' };
++    if (cfg.nativeOnly) return { error: 'This network is credited automatically \u2014 send USDT to your personal deposit address, no transaction hash needed' };
+     const address = depositAddress(asset) || this.state.cryptoWallets[asset] || DEFAULT_CRYPTO_WALLETS[asset] || null;
+     if (!address) return { error: 'This asset is not accepted yet — contact support' };
+     if (this.state.moneyFlags && this.state.moneyFlags.depositsPaused) {
+@@ -1996,7 +2000,7 @@ class Engine {
+     if (paidToday >= PAYOUT_DAILY_CAP_UGX) {
+       return { error: 'The daily payout cap has been reached \u2014 try again tomorrow' };
+     }
+-    if (!(depositAddress(asset) || this.state.cryptoWallets[asset] || DEFAULT_CRYPTO_WALLETS[asset])) return { error: 'This asset is not available for payouts yet — contact support' };
++    if (!(depositAddress(asset) || this.state.cryptoWallets[asset] || DEFAULT_CRYPTO_WALLETS[asset] || (this.nativeWallet && this.nativeWallet.payoutsEnabled && this.nativeWallet.supports(asset)))) return { error: 'This asset is not available for payouts yet — contact support' };
+     const addr = String(address || '').trim();
+     if (!isValidAddress(asset, addr)) return { error: `That does not look like a valid ${cfg.network} address` };
+     const usd = round(Number(amountUsd) || 0, 2);
+@@ -2256,7 +2260,7 @@ class Engine {
+     if (!nw) return null;
+     const ws = this.walletState();
+     const day = new Date().toISOString().slice(0, 10);
+-    return { depositsEnabled: nw.depositsEnabled, payoutsEnabled: nw.payoutsEnabled, hotAddress: nw.hotAddress, assets: nw.assets(), limits: this.walletLimits(), sentTodayUsd: round(ws.sentUsd[day] || 0, 2), addressesIssued: ws.nextIndex };
++    return { depositsEnabled: nw.depositsEnabled, payoutsEnabled: nw.payoutsEnabled, hotAddress: nw.hotAddress, assets: nw.assets(), networks: nw.networkList(), limits: this.walletLimits(), sentTodayUsd: round(ws.sentUsd[day] || 0, 2), addressesIssued: ws.nextIndex };
+   }
+ 
+   // The user's personal deposit address (same address works on every EVM network we support).
+@@ -2282,7 +2286,16 @@ class Engine {
+   // Scans for deposits to users' personal addresses and credits them.
+   async processWalletDeposits(t) {
+     const nw = this.nativeWallet;
+-    if (!nw || !nw.depositsEnabled || this._wdBusy) return;
++    if (!nw) return;
++    // networks that failed verification are retried every 5 minutes (RPC outage) or left off (wrong chain/token)
++    if (nw.requireVerify && t - (this._lastVerify || 0) > 300_000) {
++      this._lastVerify = t;
++      const before = JSON.stringify(nw.networkList().map((n) => [n.asset, n.ok]));
++      await nw.verify();
++      for (const n of nw.networkList()) if (!n.ok && this._verifyWarned !== `${n.asset}:${n.error}`) { this._verifyWarned = `${n.asset}:${n.error}`; console.error(`[wallet] ${n.asset} is OFF: ${n.error}`); this.audit('wallet_network_off', 'system', `${n.asset}: ${n.error}`); }
++      if (before !== JSON.stringify(nw.networkList().map((n) => [n.asset, n.ok]))) this.save();
++    }
++    if (!nw.depositsEnabled || this._wdBusy) return;
+     if (t - (this._lastWalletScan || 0) < 15_000) return;
+     this._lastWalletScan = t;
+     this._wdBusy = true;
+@@ -2291,7 +2304,7 @@ class Engine {
+       const ws = this.walletState();
+       const byAddr = new Map();
+       for (const u of Object.values(this.state.users)) if (u.walletIndex != null && !u.demo) byAddr.set(this._walletAddr(nw, u.walletIndex).toLowerCase(), u);
+-      for (const asset of nw.assets()) {
++      await Promise.allSettled(nw.assets().map(async (asset) => {
+         const sc = (ws.scan[asset] = ws.scan[asset] || { next: null, range: 1000 });
+         try {
+           const r = await nw.scanDeposits(asset, sc.next, [...byAddr.keys()], sc.range);
+@@ -2303,7 +2316,7 @@ class Engine {
+           sc.range = Math.max(50, Math.floor(sc.range / 2));   // providers cap getLogs ranges: shrink and retry
+           if (sc.err !== err.message) { sc.err = err.message; console.error(`[wallet] ${asset} scan failed:`, err.message); }
+         }
+-      }
++      }));
+     } finally { this._wdBusy = false; }
+   }
+ 
+@@ -2354,8 +2367,9 @@ class Engine {
+     this.state.deposits.unshift(d);
+     if (!user.firstDepositAt) user.firstDepositAt = now();
+     user.balance = round(user.balance + credited, 2);
+-    this.logTx(user, 'deposit', credited, `Wallet deposit (${asset} tx ${tr.txHash.slice(0, 12)}\u2026, $${tr.usd.toFixed(2)})`);
+-    this.notifyUser(user, `AGROTRADE: deposit of $${tr.usd.toFixed(2)} (${asset}) received. ${credited.toFixed(0)} UGX credited.`);
++    this.logTx(user, 'deposit', credited, `Wallet deposit via ${CRYPTO_ASSETS[asset].short || asset} ($${tr.usd.toFixed(2)} USDT, tx ${tr.txHash.slice(0, 12)}\u2026)`);
++    this.notifyUser(user, `AGROTRADE: deposit of $${tr.usd.toFixed(2)} USDT received on ${CRYPTO_ASSETS[asset].network}. ${credited.toFixed(0)} UGX credited.`);
++    d.network = CRYPTO_ASSETS[asset].network;
+     this.audit('wallet_deposit', 'system', `@${user.username} ${asset} $${tr.usd.toFixed(2)} \u2192 ${credited.toFixed(0)} UGX (${tr.txHash.slice(0, 14)}\u2026)`);
+     this.save();
+   }
+diff --git a/src/wallet/index.js b/src/wallet/index.js
+index f8a0fcc..2d46dee 100644
+--- a/src/wallet/index.js
++++ b/src/wallet/index.js
+@@ -12,26 +12,38 @@
+ const evm = require('./evm');
+ const { loadXpub, deriveEvmAddress } = require('./hdkey');
+ 
++// Which networks the operator switched on: AGRO_WALLET_NETWORKS, e.g. "BEP20,XLAYER,ERC20,POLYGON".
++// Default is the two networks that were live first. Every network is verified on-chain
++// (see verify()) before it is offered to users.
++const NETWORK_NAMES = { BEP20: 'USDT-BEP20', XLAYER: 'USDT-XLAYER', ERC20: 'USDT-ERC20', POLYGON: 'USDT-POLYGON', ARBITRUM: 'USDT-ARBITRUM', OPTIMISM: 'USDT-OPTIMISM', AVALANCHE: 'USDT-AVALANCHE' };
++function enabledNetworks(env = process.env) {
++  const raw = String(env.AGRO_WALLET_NETWORKS || 'BEP20,XLAYER').toUpperCase().split(/[\s,]+/).filter(Boolean);
++  return raw.map((n) => NETWORK_NAMES[n]).filter(Boolean);
++}
++
+ function defaultChains(env = process.env) {
+   const A = require('../chaincheck').ASSETS;
+   const num = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
+-  return {
+-    'USDT-BEP20': {
+-      chainId: num(env.AGRO_BSC_CHAIN_ID, 56), rpc: A['USDT-BEP20'].rpc, decimals: 18, contracts: A['USDT-BEP20'].contracts,
+-      payContract: env.AGRO_BSC_PAY_TOKEN || A['USDT-BEP20'].contracts[0], confirmations: num(env.AGRO_BSC_CONFIRMATIONS, 15),
+-      nativeSymbol: 'BNB', maxGas: 120_000,
+-    },
+-    'USDT-XLAYER': {
+-      chainId: num(env.AGRO_XLAYER_CHAIN_ID, 196), rpc: A['USDT-XLAYER'].rpc, decimals: 6, contracts: A['USDT-XLAYER'].contracts,
+-      payContract: env.AGRO_XLAYER_PAY_TOKEN || A['USDT-XLAYER'].contracts[0], confirmations: num(env.AGRO_XLAYER_CONFIRMATIONS, 20),
+-      nativeSymbol: 'OKB', maxGas: 250_000,
+-    },
+-  };
++  const out = {};
++  for (const asset of enabledNetworks(env)) {
++    const a = A[asset];
++    if (!a || !a.chainId) continue;
++    const k = a.key, nm = asset.replace('USDT-', '');         // both AGRO_BSC_* and AGRO_BEP20_* spellings work
++    const pick = (suffix) => env[`AGRO_${k}_${suffix}`] || env[`AGRO_${nm}_${suffix}`];
++    out[asset] = {
++      chainId: num(pick('CHAIN_ID'), a.chainId), rpc: a.rpc, decimals: a.decimals, contracts: a.contracts,
++      payContract: pick('PAY_TOKEN') || a.contracts[0], confirmations: num(pick('CONFIRMATIONS'), a.confirmations),
++      nativeSymbol: a.nativeSymbol, maxGas: a.maxGas, label: a.network, short: a.short,
++    };
++  }
++  return out;
+ }
+ 
+ class NativeWallet {
+-  constructor({ chains, xpub, hotKey } = {}) {
++  constructor({ chains, xpub, hotKey, requireVerify = false } = {}) {
+     this.chains = chains || defaultChains();
++    this.requireVerify = requireVerify;      // production: a network is offered only after verify() passes
++    this.status = {};
+     this.xpub = xpub ? loadXpub(xpub) : null;               // throws if it is an xprv
+     this._hotKey = null;
+     this.hotAddress = null;
+@@ -44,13 +56,49 @@ class NativeWallet {
+   }
+   static fromEnv(env = process.env) {
+     if (!env.AGRO_EVM_XPUB && !env.AGRO_HOT_EVM_KEY) return null;
+-    return new NativeWallet({ xpub: env.AGRO_EVM_XPUB, hotKey: env.AGRO_HOT_EVM_KEY });
++    return new NativeWallet({ xpub: env.AGRO_EVM_XPUB, hotKey: env.AGRO_HOT_EVM_KEY, requireVerify: true });
+   }
+ 
+   get depositsEnabled() { return !!this.xpub; }
+   get payoutsEnabled() { return !!this._hotKey; }
+-  assets() { return Object.keys(this.chains); }
+-  supports(asset) { return !!this.chains[asset]; }
++  assets() { return Object.keys(this.chains).filter((a) => !this.requireVerify || (this.status[a] && this.status[a].ok)); }
++  supports(asset) { return this.assets().includes(asset); }
++  networkList() {
++    return Object.entries(this.chains).map(([asset, c]) => ({
++      asset, label: c.label || asset, short: c.short || asset, confirmations: c.confirmations, nativeSymbol: c.nativeSymbol,
++      ok: !this.requireVerify || !!(this.status[asset] && this.status[asset].ok), error: (this.status[asset] && this.status[asset].error) || null,
++    }));
++  }
++
++  // Confirms each configured network is what we think it is BEFORE money is routed through it:
++  // the RPC must report the expected chain id, and the token contract must have the expected
++  // decimals and a USD-like symbol. A wrong contract or RPC therefore disables that network
++  // (with a visible reason) instead of silently missing deposits or paying a wrong token.
++  async verify(only) {
++    const decodeStr = (hex) => {
++      const h = String(hex).replace(/^0x/, '');
++      if (h.length === 64) return Buffer.from(h, 'hex').toString('utf8').replace(/\0+$/, '');          // bytes32 symbol
++      const len = parseInt(h.slice(64, 128), 16);
++      return Buffer.from(h.slice(128, 128 + len * 2), 'hex').toString('utf8');
++    };
++    for (const [asset, c] of Object.entries(this.chains)) {
++      if (only && only !== asset) continue;
++      try {
++        const cid = evm.hexToNum(await evm.rpc(c.rpc, 'eth_chainId'));
++        if (cid !== c.chainId) throw Object.assign(new Error(`RPC is chain ${cid}, expected ${c.chainId}`), { permanent: true });
++        for (const token of new Set([c.payContract, ...c.contracts])) {
++          const dec = evm.hexToNum(await evm.rpc(c.rpc, 'eth_call', [{ to: token, data: '0x313ce567' }, 'latest']));
++          if (dec !== c.decimals) throw Object.assign(new Error(`token ${token.slice(0, 10)}\u2026 has ${dec} decimals, expected ${c.decimals}`), { permanent: true });
++          const sym = decodeStr(await evm.rpc(c.rpc, 'eth_call', [{ to: token, data: '0x95d89b41' }, 'latest']));
++          if (!/usd/i.test(sym)) throw Object.assign(new Error(`token ${token.slice(0, 10)}\u2026 symbol "${sym}" is not a USD stablecoin`), { permanent: true });
++        }
++        this.status[asset] = { ok: true, at: Date.now() };
++      } catch (e) {
++        this.status[asset] = { ok: false, error: String(e.message).slice(0, 120), permanent: !!e.permanent, at: Date.now() };
++      }
++    }
++    return this.status;
++  }
+ 
+   depositAddress(index) {
+     if (!this.xpub) throw new Error('deposit addresses are not configured');
+@@ -168,4 +216,4 @@ class NativeWallet {
+   }
+ }
+ 
+-module.exports = { NativeWallet, defaultChains, evm };
++module.exports = { NativeWallet, defaultChains, enabledNetworks, NETWORK_NAMES, evm };
+-- 
+2.43.0
+
+
+From 90e5058ceec1c3487a8b5cafd94e5e93c77c4073 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 15 Dec 2026 05:50:27 +0000
+Subject: [PATCH 4/4] Repo hygiene: ignore local runtime data and env files,
+ README pointer to the wallet runbook
+
+---
+ .gitignore | 7 +++++++
+ README.md  | 4 ++++
+ 2 files changed, 11 insertions(+)
+
+diff --git a/.gitignore b/.gitignore
+index d843407..88817ef 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -4,3 +4,10 @@ data/state.json.tmp
+ *.log
+ .DS_Store
+ data/backups/
++# local runtime data: state, backups and generated admin recovery phrases must never be committed
++data/
++# test-only chain tooling
++scripts/chain/node_modules/
++scripts/chain/package-lock.json
++.env
++.env.*
+diff --git a/README.md b/README.md
+index 1b71311..7175f69 100644
+--- a/README.md
++++ b/README.md
+@@ -172,3 +172,7 @@ POST /api/admin/markethours          { force: '' | 'open' | 'closed' }  (overrid
+ - SMS: set `AT_USERNAME`, `AT_API_KEY`, `AT_SENDER` (Africa's Talking) to enable real SMS; without them notifications are logged to state and the Watchtower.
+ - Automated world prices: every poll, the app converts each futures price to UGX per kg and multiplies it by a **calibration factor** locked on the first successful fetch (`factor = hardcoded seed ÷ world UGX/kg`), so references stay at Ugandan farmgate levels while still tracking world moves. The demand/supply engine keeps driving intraday price action within ±15% of the reference. Env vars: `AGRO_PRICE_POLL_MS` (default `2000`, minimum `2000`) and `AGRO_PRICE_OFFLINE=1` to disable fetching. Failures back off exponentially (2s → 5min) and recover automatically; status, world prices, factors and errors are visible in the Watchtower's **World price feed** card.
+ - Trading hours: `Mon 00:00 → Sat 00:00` in Africa/Kampala time (UTC+3, no DST). While closed, market orders, limit fills, swaps, market-making bots and vault strategies pause; positions can still be closed for risk management, and the price feed keeps updating so Monday opens at the world price. Set `AGRO_MARKET_FORCE=open|closed` via env, or `POST /api/admin/markethours` to override the schedule (e.g. for maintenance); every override is audited.
++
++## Native wallets, networks and exchange-rate safety
++
++AGROTRADE can run its own USDT wallets (per-user deposit addresses derived from a public key, server-signed withdrawals from a capped hot wallet) on BNB Chain, X Layer, Ethereum, Polygon, Arbitrum, Optimism and Avalanche, and it never converts money at a built-in exchange rate. Everything is off until configured. Setup, limits, the offline sweep tool and the production checklist are in [DEPLOY.md](DEPLOY.md). Run the wallet and chain tests with `npm run test:chain`.
+-- 
+2.43.0
+
