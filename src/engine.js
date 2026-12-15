@@ -505,7 +505,10 @@ class Engine {
       const r = await this.db.query("SELECT data FROM agrotrade_state WHERE id = 'main'");
       if (r.rows.length) {
         this.applyState(r.rows[0].data);
-        console.log('[engine] state loaded from the database — users, balances and market history intact');
+        const users = Object.values(this.state.users || {});
+        const withPassword = users.filter((u) => u.passwordHash).length;
+        const demo = users.filter((u) => u.demo).length;
+        console.log(`[engine] state loaded from the database — ${users.length} users (${withPassword} password, ${demo} demo), balances and market history intact`);
       } else {
         console.log('[engine] empty database — saving the fresh seed state');
         await this.persistDb();

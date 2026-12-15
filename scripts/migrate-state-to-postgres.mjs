@@ -192,7 +192,7 @@ async function main() {
     const r = await migrateStateToPostgres(opts);
     console.log('\nMigration complete. Next steps:');
     console.log('  1. Set DATABASE_URL on the host (Render: Environment) and deploy.');
-    console.log('  2. Confirm the boot log: "[engine] state loaded from the database — users, balances and market history intact" and "Storage: database (DATABASE_URL)".');
+    console.log('  2. Confirm the boot log: "[engine] state loaded from the database" (with user counts) and "Storage: database (DATABASE_URL)".');
     console.log('  3. Sign in and check the accounts and balances.');
     console.log('  4. Only then archive the original file, e.g.:  mv data/state.json data/state.json.pre-migration');
     console.log('     (keep it until you are satisfied — the database and the file mirror now hold the same state).');

@@ -410,6 +410,7 @@ class Api {
         return this.ok({ challengeId: c.challengeId, positions: c.positions, ttl: CHALLENGE_TTL_MS });
       }
       if (user.demo) return this.bad('That is a demo nickname — use the demo button on the login screen');
+      if (user.role !== 'admin' && user.passwordHash) return this.bad('This account logs in with its email and password — use the login form');
       const c = this.createChallenge(user.id, 'login');
       return this.ok({ challengeId: c.challengeId, positions: c.positions, ttl: CHALLENGE_TTL_MS });
     }
