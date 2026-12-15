@@ -58,6 +58,16 @@ async function fetchFree(env) {
   const j = await httpGet('https://open.er-api.com/v6/latest/USD');
   return checkRate(j && j.rates && j.rates.UGX, env, 'open.er-api.com');
 }
+
+// ---- native-token USD prices (e.g. BNB for BEP20 native deposits) -------------
+// Binance public ticker, no API key. Values outside a very wide sanity band are
+// rejected so a broken feed can never credit a deposit at a nonsense rate.
+async function fetchCryptoUsd(symbol) {
+  const j = await httpGet(`https://api.binance.com/api/v3/ticker/price?symbol=${encodeURIComponent(symbol)}USDT`);
+  const p = Number(j && j.price);
+  if (!(p > 0) || p > 1_000_000) throw new Error(`${symbol} price feed returned ${j && j.price}`);
+  return p;
+}
 async function fetchLicensed(env) {
   const prov = String(env.AGRO_FX_PROVIDER || '').toLowerCase();
   const key = encodeURIComponent(env.AGRO_FX_API_KEY || '');
@@ -136,4 +146,4 @@ async function fetchFeed() {
   return { usdUgx: Number(usdUgx.toFixed(2)), world, fxSource: fx.source, fxCrossCheck: fx.crossCheck || null };
 }
 
-module.exports = { FEED, fetchFeed, fetchUsdUgx, fetchFxDetailed, fetchWorldPrices, setHttpForTests };
+module.exports = { FEED, fetchFeed, fetchUsdUgx, fetchFxDetailed, fetchWorldPrices, fetchCryptoUsd, setHttpForTests };

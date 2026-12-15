@@ -7,6 +7,10 @@
 //   node scripts/wallet-tool.mjs hotkey                 create a fresh hot-wallet key
 //   node scripts/wallet-tool.mjs sweep --asset USDT-BEP20 --to <cold> [--from 0 --count 200 --min 5 --gas-key 0x.. --execute]
 //        (mnemonic on stdin; dry run unless --execute; needs the chain RPC reachable)
+//   node scripts/wallet-tool.mjs sweep --native --asset USDT-BEP20 --to <cold> [--from 0 --count 200 --execute]
+//        (retrieves native gas tokens, e.g. BNB accidentally sent to a deposit address)
+//   node scripts/wallet-tool.mjs find <xpub> <0xaddress> [count]
+//        (prints which deposit-address index matches an address)
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 const require = createRequire(import.meta.url);
@@ -47,9 +51,26 @@ if (cmd === 'new') {
   if (process.env.AGRO_SWEEP_RPC) cfg.rpc = process.env.AGRO_SWEEP_RPC;
   if (!cold || cold === true) { console.error('--to <cold address> is required'); process.exit(2); }
   const execute = flag('execute', false) === true;
-  const rows = await W.sweepDeposits({ cfg, mnemonic: stdin(), from, to: from + count, cold, gasKey: flag('gas-key', undefined), minUsd: Number(flag('min', 5)), dryRun: !execute, log: console.log });
+  const common = { cfg, mnemonic: stdin(), from, to: from + count, cold, log: console.log };
+  const rows = flag('native', false) === true
+    ? await W.sweepNative({ ...common, minNative: String(flag('min', '0.001')), dryRun: !execute })
+    : await W.sweepDeposits({ ...common, gasKey: flag('gas-key', undefined), minUsd: Number(flag('min', 5)), dryRun: !execute });
   console.table(rows);
   console.log(execute ? 'done.' : 'dry run only — add --execute to move funds.');
+} else if (cmd === 'find') {
+  // find which derived index holds a given address (e.g. the one that received an
+  // accidental transfer): node scripts/wallet-tool.mjs find <xpub> <0xaddress> [count]
+  const [xpub, target] = rest;
+  const count = Number(rest[2] || 200);
+  if (!xpub || !target) { console.error('usage: find <xpub> <0xaddress> [count=200]'); process.exit(2); }
+  const xk = loadXpub(xpub);
+  const want = String(target).toLowerCase();
+  for (let i = 0; i < count; i++) {
+    const a = deriveEvmAddress(xk, i);
+    if (a.toLowerCase() === want) { console.log(`index ${i}  ${a}`); process.exit(0); }
+  }
+  console.error(`not found in the first ${count} indexes — try a larger count`);
+  process.exit(1);
 } else {
   console.error(readFileSync(new URL(import.meta.url), 'utf8').split('\n').slice(1, 11).join('\n').replace(/^\/\/ ?/gm, ''));
   process.exit(cmd ? 2 : 0);

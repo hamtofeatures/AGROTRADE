@@ -15,9 +15,9 @@ const { loadXpub, deriveEvmAddress } = require('./hdkey');
 // Which networks the operator switched on: AGRO_WALLET_NETWORKS, e.g. "BEP20,XLAYER,ERC20,POLYGON".
 // Default is the two networks that were live first. Every network is verified on-chain
 // (see verify()) before it is offered to users.
-const NETWORK_NAMES = { BEP20: 'USDT-BEP20', XLAYER: 'USDT-XLAYER', ERC20: 'USDT-ERC20', POLYGON: 'USDT-POLYGON', ARBITRUM: 'USDT-ARBITRUM', OPTIMISM: 'USDT-OPTIMISM', AVALANCHE: 'USDT-AVALANCHE' };
+const NETWORK_NAMES = { BEP20: 'USDT-BEP20', XLAYER: 'USDT-XLAYER', ERC20: 'USDT-ERC20', POLYGON: 'USDT-POLYGON', ARBITRUM: 'USDT-ARBITRUM', OPTIMISM: 'USDT-OPTIMISM', AVALANCHE: 'USDT-AVALANCHE', BNB: 'BNB-BEP20' };
 function enabledNetworks(env = process.env) {
-  const raw = String(env.AGRO_WALLET_NETWORKS || 'BEP20,XLAYER').toUpperCase().split(/[\s,]+/).filter(Boolean);
+  const raw = String(env.AGRO_WALLET_NETWORKS || 'BEP20,XLAYER,BNB').toUpperCase().split(/[\s,]+/).filter(Boolean);
   return raw.map((n) => NETWORK_NAMES[n]).filter(Boolean);
 }
 
@@ -86,7 +86,7 @@ class NativeWallet {
       try {
         const cid = evm.hexToNum(await evm.rpc(c.rpc, 'eth_chainId'));
         if (cid !== c.chainId) throw Object.assign(new Error(`RPC is chain ${cid}, expected ${c.chainId}`), { permanent: true });
-        for (const token of new Set([c.payContract, ...c.contracts])) {
+        for (const token of (c.native ? [] : new Set([c.payContract, ...c.contracts]))) {
           const dec = evm.hexToNum(await evm.rpc(c.rpc, 'eth_call', [{ to: token, data: '0x313ce567' }, 'latest']));
           if (dec !== c.decimals) throw Object.assign(new Error(`token ${token.slice(0, 10)}\u2026 has ${dec} decimals, expected ${c.decimals}`), { permanent: true });
           const sym = decodeStr(await evm.rpc(c.rpc, 'eth_call', [{ to: token, data: '0x95d89b41' }, 'latest']));
@@ -112,6 +112,7 @@ class NativeWallet {
   async scanDeposits(asset, fromBlock, addresses, maxRange = 1000) {
     const c = this.chains[asset];
     if (!c) throw new Error('unsupported asset');
+    if (c.native) return this.scanNativeDeposits(asset, fromBlock, addresses, maxRange);
     const latest = evm.hexToNum(await evm.rpc(c.rpc, 'eth_blockNumber'));
     const safe = latest - c.confirmations;
     if (fromBlock == null) return { next: Math.max(0, safe + 1), transfers: [], latest, safe };
@@ -130,6 +131,40 @@ class NativeWallet {
           txHash: l.transactionHash, logIndex: evm.hexToNum(l.logIndex), blockNumber: evm.hexToNum(l.blockNumber),
           contract: l.address.toLowerCase(), from: '0x' + l.topics[1].slice(-40), to: ('0x' + l.topics[2].slice(-40)).toLowerCase(),
           units: BigInt(l.data), usd: evm.fromBaseUnitsToCents(BigInt(l.data), c.decimals),
+        });
+      }
+    }
+    return { next: to + 1, transfers, latest, safe };
+  }
+
+  // Native-token deposits (e.g. BNB sent to a personal deposit address). Plain value
+  // transfers do not appear in ERC20 logs, so this walks confirmed blocks and picks the
+  // transactions that move value INTO a watched address. `exclude` lists operator
+  // addresses (the hot wallet) whose outflows must never be credited as user deposits.
+  // Blocks are capped per scan: fetching full blocks is far heavier than a getLogs call.
+  async scanNativeDeposits(asset, fromBlock, addresses, maxRange = 200, exclude = []) {
+    const c = this.chains[asset];
+    if (!c || !c.native) throw new Error('unsupported native asset');
+    const latest = evm.hexToNum(await evm.rpc(c.rpc, 'eth_blockNumber'));
+    const safe = latest - c.confirmations;
+    if (fromBlock == null) return { next: Math.max(0, safe + 1), transfers: [], latest, safe };
+    if (fromBlock > safe || !addresses.length) return { next: Math.max(fromBlock, Math.min(safe + 1, fromBlock + maxRange)), transfers: [], latest, safe };
+    const to = Math.min(safe, fromBlock + Math.max(1, Math.min(maxRange, 200)) - 1);
+    const want = new Set(addresses.map((a) => a.toLowerCase()));
+    const excl = new Set((exclude || []).filter(Boolean).map((a) => String(a).toLowerCase()));
+    const transfers = [];
+    for (let b = fromBlock; b <= to; b++) {
+      const blk = await evm.rpc(c.rpc, 'eth_getBlockByNumber', ['0x' + b.toString(16), true], 25_000);
+      if (!blk || !Array.isArray(blk.transactions)) continue;
+      for (const tx of blk.transactions) {
+        if (!tx || !tx.to || !tx.value || tx.value === '0x0') continue;
+        const toA = String(tx.to).toLowerCase(), fromA = String(tx.from || '').toLowerCase();
+        if (!want.has(toA) || excl.has(fromA)) continue;
+        const units = BigInt(tx.value);
+        if (units <= 0n) continue;
+        transfers.push({
+          txHash: tx.hash, logIndex: Number.parseInt(tx.transactionIndex || '0x0', 16), blockNumber: evm.hexToNum(tx.blockNumber),
+          from: fromA, to: toA, units, native: true,
         });
       }
     }

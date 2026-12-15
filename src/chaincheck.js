@@ -51,6 +51,10 @@ const ASSETS = {
 // is switched on with AGRO_WALLET_NETWORKS and verified on-chain at startup (chain id,
 // token decimals and symbol), so a wrong contract can never silently go live.
 const EVM_EXTRA = {
+  'BNB-BEP20': { name: 'BNB — BNB Chain (native)', network: 'BNB Chain (BEP20)', short: 'BNB Chain', key: 'BSC', chainId: 56, nativeSymbol: 'BNB', confirmations: 15, maxGas: 0, decimals: 18,
+    native: true,
+    rpc: process.env.AGRO_BSC_RPC || 'https://bsc-rpc.publicnode.com', contracts: [],
+    explorer: (h) => `https://bscscan.com/tx/${h}` },
   'USDT-ERC20': { name: 'USDT (Tether) — Ethereum (ERC20)', network: 'Ethereum (ERC20)', short: 'Ethereum', key: 'ETH', chainId: 1, nativeSymbol: 'ETH', confirmations: 12, maxGas: 150_000, decimals: 6,
     rpc: process.env.AGRO_ETH_RPC || 'https://ethereum-rpc.publicnode.com', contracts: ['0xdAC17F958D2ee523a2206206994597C13D831ec7'], explorer: (h) => `https://etherscan.io/tx/${h}` },
   'USDT-POLYGON': { name: 'USDT (Tether) — Polygon', network: 'Polygon (PoS)', short: 'Polygon', key: 'POLYGON', chainId: 137, nativeSymbol: 'POL', confirmations: 64, maxGas: 150_000, decimals: 6,

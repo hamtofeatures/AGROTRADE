@@ -188,6 +188,14 @@ The server refuses to start if `AGRO_EVM_XPUB` is an `xprv` (a key that can spen
 4. Fund the hot wallet with a **small** amount of USDT and a little gas: **BNB** for BNB Chain and **OKB** for X Layer. The Admin wallet panel shows both balances.
 5. **Test with $5 on each network before announcing it.**
 
+**Native-token deposits (BNB).** BNB sent to a user's personal deposit address is
+detected automatically (block scan, operator top-ups excluded), shown as a deposit,
+converted at the live BNB/USD rate (Binance public ticker, cached; deposits are held
+while the feed is down) and credited in UGX, so it is tradable immediately. BNB is
+deposit-only: payouts stay in USDT. Retrieve stray BNB with the offline tool:
+`node scripts/wallet-tool.mjs find <xpub> <address>` then
+`echo "<seed>" | node scripts/wallet-tool.mjs sweep --native --asset USDT-BEP20 --from <index> --count 1 --to <cold> --execute`.
+
 ### Networks
 
 Switch networks on with `AGRO_WALLET_NETWORKS` (comma separated; default `BEP20,XLAYER`):

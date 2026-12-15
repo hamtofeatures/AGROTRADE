@@ -1826,6 +1826,25 @@ class Engine {
     return { ok: true, wallets: clean };
   }
 
+  // Live USD price for a native-chain asset (e.g. BNB), cached for a minute; the last
+  // good value stays usable for 10 minutes so a flaky feed holds deposits instead of
+  // mispricing them. Null means "no trustworthy price" — native deposits then wait.
+  async cryptoUsdPrice(asset) {
+    const cfg = CRYPTO_ASSETS[asset];
+    if (!cfg || !cfg.native || !cfg.nativeSymbol) return null;
+    const t = Date.now();
+    if (this._cryptoPx && this._cryptoPx.sym === cfg.nativeSymbol && t - this._cryptoPx.at < 60_000) return this._cryptoPx.px;
+    try {
+      const px = await require('./prices').fetchCryptoUsd(cfg.nativeSymbol);
+      this._cryptoPx = { sym: cfg.nativeSymbol, px, at: t };
+      return px;
+    } catch (e) {
+      if (this._cryptoPx && this._cryptoPx.sym === cfg.nativeSymbol && t - this._cryptoPx.at < 600_000) return this._cryptoPx.px;
+      if (this._cryptoPxErr !== e.message) { this._cryptoPxErr = e.message; console.error(`[wallet] ${cfg.nativeSymbol} price unavailable:`, e.message); }
+      return null;
+    }
+  }
+
   cryptoAssetInfo() {
     return Object.entries(CRYPTO_ASSETS).map(([id, cfg]) => ({
       id,
@@ -1836,7 +1855,7 @@ class Engine {
       pinnedByEnv: !!depositAddress(id),
       nativeOnly: !!cfg.nativeOnly,
       short: cfg.short || cfg.network,
-      payoutNative: !!(this.nativeWallet && this.nativeWallet.payoutsEnabled && this.nativeWallet.supports(id)),
+      payoutNative: !!(this.nativeWallet && this.nativeWallet.payoutsEnabled && this.nativeWallet.supports(id) && !cfg.native),
     })).filter((a) => !a.nativeOnly || (this.nativeWallet && this.nativeWallet.supports(a.id)));
   }
 
@@ -1844,7 +1863,7 @@ class Engine {
     if (user.demo) return { error: 'Demo accounts cannot move real money — create a real account to deposit' };
     const cfg = CRYPTO_ASSETS[asset];
     if (!cfg) return { error: 'Unsupported asset' };
-    if (cfg.nativeOnly) return { error: 'This network is credited automatically \u2014 send USDT to your personal deposit address, no transaction hash needed' };
+    if (cfg.nativeOnly) return { error: `This asset is credited automatically — send ${cfg.native ? cfg.nativeSymbol : 'USDT'} to your personal deposit address, no transaction hash needed` };
     const address = depositAddress(asset) || this.state.cryptoWallets[asset] || DEFAULT_CRYPTO_WALLETS[asset] || null;
     if (!address) return { error: 'This asset is not accepted yet — contact support' };
     if (this.state.moneyFlags && this.state.moneyFlags.depositsPaused) {
@@ -2307,8 +2326,16 @@ class Engine {
       await Promise.allSettled(nw.assets().map(async (asset) => {
         const sc = (ws.scan[asset] = ws.scan[asset] || { next: null, range: 1000 });
         try {
-          const r = await nw.scanDeposits(asset, sc.next, [...byAddr.keys()], sc.range);
-          for (const tr of r.transfers) this.creditWalletTransfer(asset, tr, byAddr.get(tr.to));
+          const cfgA = CRYPTO_ASSETS[asset];
+          const isNative = !!(cfgA && cfgA.native);
+          if (isNative && this.cryptoUsdPrice(asset) == null) return;   // no trustworthy price: retry next cycle, cursor untouched
+          const r = isNative
+            ? await nw.scanNativeDeposits(asset, sc.next, [...byAddr.keys()], sc.range, nw.hotAddress ? [nw.hotAddress] : [])
+            : await nw.scanDeposits(asset, sc.next, [...byAddr.keys()], sc.range);
+          for (const tr of r.transfers) {
+            if (isNative) tr.usd = round(require('./wallet/evm').fromBaseUnitsToCents(tr.units, cfgA.decimals) * this.cryptoUsdPrice(asset), 2);
+            this.creditWalletTransfer(asset, tr, byAddr.get(tr.to));
+          }
           if (sc.next !== r.next) { sc.next = r.next; this.save(); }
           sc.range = Math.min(1000, sc.range * 2);
           if (sc.err) { sc.err = null; }
@@ -2381,7 +2408,7 @@ class Engine {
     const out = { configured: true, ...this.walletSummary(), assets: [], held: (ws.held || []).length, dust: ws.dust.slice(0, 20), inFlight: [] };
     for (const asset of nw.assets()) {
       const row = { asset, scan: ws.scan[asset] ? { next: ws.scan[asset].next, error: ws.scan[asset].err || null } : null, hot: null };
-      if (nw.payoutsEnabled) {
+      if (nw.payoutsEnabled && !(CRYPTO_ASSETS[asset] && CRYPTO_ASSETS[asset].native)) {
         try {
           const b = await nw.hotBalances(asset);
           row.hot = { tokenUsd: b.tokenUsd, native: Number(b.nativeWei / 10n ** 12n) / 1e6, nativeSymbol: b.nativeSymbol };
