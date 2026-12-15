@@ -60,13 +60,35 @@ async function fetchFree(env) {
 }
 
 // ---- native-token USD prices (e.g. BNB for BEP20 native deposits) -------------
-// Binance public ticker, no API key. Values outside a very wide sanity band are
-// rejected so a broken feed can never credit a deposit at a nonsense rate.
+// Public tickers, no API keys. Binance is tried first, but it geo-blocks some
+// datacenter IPs (HTTP 451), so the chain falls through to OKX, Bybit and
+// CoinGecko. Values outside a very wide sanity band are rejected so a broken
+// feed can never credit a deposit at a nonsense rate.
+const CRYPTO_IDS = { BNB: 'binancecoin', OKB: 'okb', SOL: 'solana', ETH: 'ethereum', TRX: 'tron' };
+const CRYPTO_SOURCES = [
+  { name: 'binance', url: (s) => `https://api.binance.com/api/v3/ticker/price?symbol=${encodeURIComponent(s)}USDT`, pick: (j) => Number(j && j.price) },
+  { name: 'okx', url: (s) => `https://www.okx.com/api/v5/market/ticker?instId=${encodeURIComponent(s)}-USDT`, pick: (j) => Number(j && j.data && j.data[0] && j.data[0].last) },
+  { name: 'bybit', url: (s) => `https://api.bybit.com/v5/market/tickers?category=spot&symbol=${encodeURIComponent(s)}USDT`, pick: (j) => Number(j && j.result && j.result.list && j.result.list[0] && j.result.list[0].lastPrice) },
+  { name: 'coingecko', url: (s) => CRYPTO_IDS[s] ? `https://api.coingecko.com/api/v3/simple/price?ids=${CRYPTO_IDS[s]}&vs_currencies=usd` : null, pick: (j) => { const id = Object.values(CRYPTO_IDS).find((k) => j && j[k]); return id ? Number(j[id] && j[id].usd) : NaN; } },
+];
+let _lastCryptoSource = null;
 async function fetchCryptoUsd(symbol) {
-  const j = await httpGet(`https://api.binance.com/api/v3/ticker/price?symbol=${encodeURIComponent(symbol)}USDT`);
-  const p = Number(j && j.price);
-  if (!(p > 0) || p > 1_000_000) throw new Error(`${symbol} price feed returned ${j && j.price}`);
-  return p;
+  const errors = [];
+  for (const src of CRYPTO_SOURCES) {
+    const url = src.url(symbol);
+    if (!url) continue;
+    try {
+      const j = await httpGet(url);
+      const p = src.pick(j);
+      if (!(p > 0) || p > 1_000_000) throw new Error(`${symbol} price feed returned ${j && JSON.stringify(j).slice(0, 80)}`);
+      if (_lastCryptoSource !== src.name) {
+        _lastCryptoSource = src.name;
+        if (_lastCryptoSource !== 'binance') console.log(`[prices] ${symbol} USD price source: ${src.name} (previous sources unreachable or blocked)`);
+      }
+      return p;
+    } catch (e) { errors.push(`${src.name}: ${e.message}`); }
+  }
+  throw new Error(`${symbol} price unavailable — all sources failed: ${errors.join(' | ').slice(0, 200)}`);
 }
 async function fetchLicensed(env) {
   const prov = String(env.AGRO_FX_PROVIDER || '').toLowerCase();
