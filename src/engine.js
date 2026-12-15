@@ -524,6 +524,8 @@ class Engine {
         throw new Error('another AGROTRADE instance is already running against this database — stop it or use a separate database');
       }
       const r = await this.db.query("SELECT data FROM agrotrade_state WHERE id = 'main'");
+      let dbHost = '';
+      try { dbHost = new URL(process.env.DATABASE_URL || process.env.NEON_DATABASE_URL).host; } catch (_) { /* keep blank */ }
       if (r.rows.length) {
         this.applyState(r.rows[0].data);
         const users = Object.values(this.state.users || {});
@@ -531,7 +533,7 @@ class Engine {
         const demo = users.filter((u) => u.demo).length;
         console.log(`[engine] state loaded from the database — ${users.length} users (${withPassword} password, ${demo} demo), balances and market history intact`);
       } else {
-        console.log('[engine] empty database — saving the fresh seed state');
+        console.log(`[engine] EMPTY database (${dbHost}) — saving the fresh seed state. If you had accounts, this is a different database than the one they were saved to (check DATABASE_URL).`);
         await this.persistDb();
       }
       this.storage = 'postgres';
