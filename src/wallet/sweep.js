@@ -78,4 +78,32 @@ async function sweepDeposits({ cfg, mnemonic, from = 0, to, cold, gasKey, minUsd
   return report;
 }
 
-module.exports = { ACCOUNT_PATH, seedFromMnemonic, accountXpub, privateKeyAt, newMnemonic, newHotKey, sweepDeposits };
+// Moves the native gas token (e.g. BNB accidentally sent to a deposit address)
+// from addresses [from, to) into `cold`. Each address pays its own gas out of the
+// balance being swept. dryRun (default) only reports.
+async function sweepNative({ cfg, mnemonic, from = 0, to, cold, minNative = '0.001', dryRun = true, log = () => {} }) {
+  if (!evm.isAddress(cold)) throw new Error('cold address is invalid');
+  const master = seedFromMnemonic(mnemonic);
+  const gasPrice = (BigInt(await evm.rpc(cfg.rpc, 'eth_gasPrice', [])) * 120n) / 100n;
+  const gasLimit = 21_000n;
+  const gas = gasLimit * gasPrice;
+  const min = evm.toBaseUnits(minNative, 18);
+  const report = [];
+  for (let i = from; i < to; i++) {
+    const priv = evm.toHex(master.derive(`${ACCOUNT_PATH}/${i}`).privateKey);
+    const addr = evm.addressFromPrivateKey(priv);
+    const balance = BigInt(await evm.rpc(cfg.rpc, 'eth_getBalance', [addr, 'latest']));
+    if (balance <= gas) continue;
+    const value = balance - gas;
+    if (value < min) continue;
+    const row = { index: i, address: addr, native: evm.fromBaseUnitsToCents(value, 18), swept: false };
+    report.push(row);
+    if (dryRun) continue;
+    log(`#${i}: sweeping native ${cfg.nativeSymbol || ''} -> ${cold}`);
+    row.tx = await send(cfg, priv, cold, '0x', value, gasLimit, gasPrice);
+    row.swept = true;
+  }
+  return report;
+}
+
+module.exports = { ACCOUNT_PATH, seedFromMnemonic, accountXpub, privateKeyAt, newMnemonic, newHotKey, sweepDeposits, sweepNative };
