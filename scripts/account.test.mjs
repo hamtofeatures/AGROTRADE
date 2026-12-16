@@ -284,3 +284,59 @@ test('login survives user records without a positions array (no 500 from publicU
   assert.equal(ok.status, 200, 'login succeeds and publicUser does not throw');
   assert.equal(ok.json.user.positions.length, 0);
 });
+
+test('suspended accounts are blocked from password login', async () => {
+  const e = makeEngine();
+  const api = new Api(e);
+  const u = { id: 'usr_s', username: 'suspenda', email: 's@example.com', role: 'user', balance: 1000, positions: [], txs: [], createdAt: Date.now() };
+  u.passwordSalt = 'salt_s';
+  u.passwordHash = await hashPassword('Plough-Market-77x', 'salt_s');
+  e.state.users[u.id] = u;
+  const ok = await api.route(mockReq(), 'POST', '/api/auth/login', { email: 's@example.com', password: 'Plough-Market-77x' });
+  assert.equal(ok.status, 200);
+  u.suspended = true;
+  const blocked = await api.route(mockReq(), 'POST', '/api/auth/login', { email: 's@example.com', password: 'Plough-Market-77x' });
+  assert.equal(blocked.status, 403);
+  assert.match(blocked.json.error, /[Ss]uspended/);
+});
+
+test('admin users/manage: suspend, unsuspend, signout, role — audit-logged, admin accounts protected', async () => {
+  const e = makeEngine();
+  const api = new Api(e);
+  const admin = { id: 'adm_1', username: 'operator', role: 'admin', balance: 0, positions: [], txs: [], createdAt: Date.now() };
+  e.state.users[admin.id] = admin;
+  const target = { id: 'usr_t', username: 'tradeguy', role: 'user', balance: 500, positions: [], txs: [], createdAt: Date.now() };
+  e.state.users[target.id] = target;
+  const atok = api.issueToken(admin, mockReq());
+  const auth = { authorization: `Bearer ${atok}` };
+  api.issueToken(target, mockReq());
+  api.issueToken(target, mockReq({ 'user-agent': 'Phone/2.0' }));
+  const sessionsBefore = Object.keys(e.state.sessions || {}).length;
+
+  const forbidden = await api.route(mockReq({ 'user-agent': 'Phone/2.0' }), 'POST', '/api/admin/users/manage', { username: 'tradeguy', action: 'suspend', reason: 'x' });
+  assert.equal(forbidden.status, 403, 'non-admins cannot call user management');
+
+  const sup = await api.route(mockReq(auth), 'POST', '/api/admin/users/manage', { username: 'tradeguy', action: 'suspend', reason: 'fraud review' });
+  assert.equal(sup.status, 200);
+  assert.equal(target.suspended, true);
+  assert.ok((e.state.auditLog || []).some((a) => a.action === 'user_suspended' && String(a.details).includes('tradeguy') && a.details.includes('fraud review')));
+
+  const so = await api.route(mockReq(auth), 'POST', '/api/admin/users/manage', { username: 'tradeguy', action: 'signout', reason: 'security' });
+  assert.equal(so.status, 200);
+  const sessionsAfter = Object.keys(e.state.sessions || {}).filter((k) => e.state.sessions[k].userId === 'usr_t').length;
+  assert.equal(sessionsAfter, 0, 'all target sessions revoked');
+  assert.ok(sessionsBefore >= 2);
+
+  const role = await api.route(mockReq(auth), 'POST', '/api/admin/users/manage', { username: 'tradeguy', action: 'role', role: 'support', reason: 'kyc helper' });
+  assert.equal(role.status, 200);
+  assert.equal(target.role, 'support');
+  const badRole = await api.route(mockReq(auth), 'POST', '/api/admin/users/manage', { username: 'tradeguy', action: 'role', role: 'admin' });
+  assert.equal(badRole.status, 400, 'admin role cannot be granted through the API');
+
+  const unsup = await api.route(mockReq(auth), 'POST', '/api/admin/users/manage', { username: 'tradeguy', action: 'unsuspend', reason: 'cleared' });
+  assert.equal(unsup.status, 200);
+  assert.equal(target.suspended, false);
+
+  const onAdmin = await api.route(mockReq(auth), 'POST', '/api/admin/users/manage', { username: 'operator', action: 'suspend', reason: 'x' });
+  assert.equal(onAdmin.status, 400, 'admin accounts cannot be managed here');
+});

@@ -3513,33 +3513,65 @@ async function confirmWithdrawal() {
 /* ================= ADMIN (Watchtower) ================= */
 
 const ADM_TABS = [
-  ['overview', 'Overview'],
-  ['users', 'Users'],
-  ['positions', 'Positions'],
-  ['money', 'Money'],
-  ['activity', 'Activity'],
-  ['controls', 'Controls'],
+  ['overview', 'Dashboard', 'chart'],
+  ['markets', 'Markets', 'trend-up'],
+  ['users', 'Users', 'user'],
+  ['positions', 'Trades', 'coins'],
+  ['money', 'Wallets', 'wallet'],
+  ['kyc', 'KYC', 'shield'],
+  ['reports', 'Reports', 'book'],
+  ['activity', 'Notifications', 'bell'],
+  ['logs', 'System logs', 'layers'],
+  ['controls', 'Settings', 'bot'],
 ];
 
 function viewAdmin(el, isUpdate) {
   if (!isUpdate || !el.dataset.tabMatch) {
     el.innerHTML = `
-      <div class="card"><h3><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg> Watchtower</h3>
-        <p class="sub">Full oversight of the platform: people, positions, money and every admin action, in one place.</p>
-        <div class="adm-tabs" role="tablist">${ADM_TABS.map(([id, label]) => `<button class="adm-tab" data-admtab="${id}" role="tab">${label}</button>`).join('')}</div>
-      </div>
-      <div id="adm-pane"></div>`;
+      <div class="adm-shell">
+        <button class="adm-burger" id="adm-burger" aria-label="Menu">${ic('bot')}</button>
+        <aside class="adm-side" id="adm-side">
+          <div class="adm-brand"><b>AGROTRADE</b><span>Admin Command Centre</span></div>
+          <nav class="adm-nav">${ADM_TABS.map(([id, label, icon]) => `<button class="adm-nav-btn" data-admtab="${id}">${ic(icon, 15)}<span>${label}</span></button>`).join('')}</nav>
+          <div class="adm-side-foot">
+            <div class="muted u11">${esc(S.user?.username || 'admin')}<br/>2FA ${S.adminTotp ? 'armed' : 'on action'}</div>
+            <button class="btn small ghost" id="adm-signout">Sign out</button>
+          </div>
+        </aside>
+        <div class="adm-main">
+          <div class="adm-topbar">
+            <input id="adm-search" placeholder="Search users, trades, or pairs..." autocomplete="off" />
+            <span class="adm-status"><i class="adm-dot"></i> Online</span>
+            <button class="adm-bell" id="adm-bell" aria-label="Notifications">${ic('bell', 15)}<span class="adm-badge" id="adm-badge"></span></button>
+          </div>
+          <div id="adm-pane"></div>
+        </div>
+      </div>`;
     el.dataset.tabMatch = '1';
     el.querySelectorAll('[data-admtab]').forEach((b) => {
-      b.onclick = () => { S.adminPane = b.dataset.admtab; renderTab('admin', true); };
+      b.onclick = () => { S.adminPane = b.dataset.admtab; $('#adm-side')?.classList.remove('open'); renderTab('admin', true); };
+    });
+    $('#adm-burger')?.addEventListener('click', () => $('#adm-side')?.classList.toggle('open'));
+    $('#adm-signout')?.addEventListener('click', () => logout());
+    $('#adm-bell')?.addEventListener('click', () => { S.adminPane = 'activity'; renderTab('admin', true); });
+    $('#adm-search')?.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      S.adminSearchQ = e.target.value.trim();
+      S.adminPane = 'users';
+      renderTab('admin', true);
     });
   }
   if (!S.adminPane) S.adminPane = 'overview';
   el.querySelectorAll('[data-admtab]').forEach((b) => b.classList.toggle('active', b.dataset.admtab === S.adminPane));
   const pane = $('#adm-pane');
   if (!pane) return;
-  const render = { overview: admOverview, users: admUsers, positions: admPositions, money: admMoney, activity: admActivity, controls: admControls }[S.adminPane] || admOverview;
+  const render = { overview: admDashboard, markets: admMarkets, users: admUsers, positions: admPositions, money: admMoney, kyc: admKyc, reports: admReports, activity: admActivity, logs: admLogs, controls: admControls }[S.adminPane] || admDashboard;
   render(pane);
+}
+
+function ccKpi(label, value, sub, sparkline) {
+  return `<div class="card cc-kpi"><span class="muted u11">${label}</span><b>${value}</b>
+    <span class="muted u11">${sub || ''}</span>${sparkline && sparkline.length > 1 ? `<div class="cc-spark">${spark({ sparkline }, 110, 26)}</div>` : ''}</div>`;
 }
 
 function admHealthRow(h) {
@@ -3547,37 +3579,94 @@ function admHealthRow(h) {
   return `<div class="row u11"><span>${badge} ${esc(h.msg)}</span></div>`;
 }
 
-async function admOverview(pane) {
+async function admDashboard(pane) {
   pane.innerHTML = `
-    <div class="stat-grid" id="wt-stats"></div>
-    <div class="card"><h3>Needs your attention</h3><div id="adm-health"></div></div>
-    <div class="card"><h3>Markets &mdash; live house view</h3><div id="wt-markets" class="u17"></div></div>
+    <div class="cc-kpis" id="cc-kpis"><p class="muted">Loading&hellip;</p></div>
+    <div class="card"><h3>${ic('bolt')} Operational queue</h3><div id="cc-queue" class="cc-queue"></div></div>
+    <div class="cc-cols">
+      <div class="card"><h3>${ic('coins')} Top trading pairs</h3><div id="cc-pairs"></div></div>
+      <div class="card"><h3>${ic('user')} User statistics</h3><div id="cc-userstats"></div></div>
+    </div>
+    <div class="card"><h3>${ic('clock')} Recent activity</h3><div id="cc-recent"></div></div>
+    <div class="card"><h3>${ic('alert')} Needs your attention</h3><div id="adm-health"></div></div>`;
+  try {
+    const [s, w] = await Promise.all([api('admin/stats'), api('admin/watchtower').catch(() => null)]);
+    if (w) { S.moneyFlags = w.moneyFlags || S.moneyFlags; S.paused = !!w.paused; }
+    const k = s.kpis;
+    const kpis = $('#cc-kpis');
+    if (kpis) setHtml(kpis, [
+      ccKpi('Total users', fmt(k.users), `${s.userStats.active} active 24h / ${s.userStats.suspended} suspended`),
+      ccKpi('Trades', fmt(k.trades24h), `24h &bull; ${fmt(k.tradesAll)} all-time`),
+      ccKpi('Volume UGX', fmt(k.volume24hUgx), `24h &bull; ${fmt(k.volumeAllUgx)} all-time`, s.volumeSpark),
+      ccKpi('Platform revenue', fmt(k.revenueUgx), `treasury ${fmt(k.treasuryUgx)} + LP ${fmt(k.lpUgx)}`),
+    ].join(''));
+    const q = s.queues;
+    const queue = $('#cc-queue');
+    if (queue) {
+      const items = [
+        ['money', 'Pending withdrawals', q.pendingWithdrawals, 'wallet'],
+        ['money', 'Pending deposits', q.pendingDeposits, 'deposit'],
+        ['kyc', 'Pending KYC reviews', q.pendingKyc, 'shield'],
+        ['activity', 'Open support tickets', q.openSupport, 'chat'],
+        ['markets', q.paused ? 'Market PAUSED - resume' : 'Pause markets', null, 'stop'],
+      ];
+      setHtml(queue, items.map(([tab, label, n, icon]) => `<button class="cc-q" data-qtab="${tab}">${ic(icon)}<span>${label}</span>${n != null ? `<b class="${n ? 'red' : 'muted'}">${n}</b>` : ''}</button>`).join(''));
+      queue.querySelectorAll('[data-qtab]').forEach((b) => { b.onclick = () => { S.adminPane = b.dataset.qtab; renderTab('admin', true); }; });
+    }
+    const pairs = $('#cc-pairs');
+    if (pairs) setHtml(pairs, s.pairs.length ? s.pairs.map((p) => `
+      <div class="row u42"><span><b>${esc(p.id)}</b><br/><span class="muted u11">${fmt(p.priceUgx)} UGX</span></span>
+      <span>${spark({ sparkline: p.sparkline }, 90, 24)}<span class="pill ${p.change24h >= 0 ? 'up' : 'dn'}">${p.change24h >= 0 ? '+' : ''}${p.change24h.toFixed(2)}%</span> <span class="muted u11">vol ${fmt(p.volume24h)}</span></span></div>`).join('<hr class="divider"/>')
+      : '<div class="empty">No markets yet</div>');
+    const us = s.userStats;
+    const total = Math.max(1, us.active + us.inactive);
+    const ustats = $('#cc-userstats');
+    if (ustats) {
+      setHtml(ustats, `
+      <div class="row u42"><span>Active (24h)</span><b>${us.active}</b></div>
+      <div class="row u42"><span>Inactive</span><b>${us.inactive}</b></div>
+      <div class="row u42"><span>Suspended</span><b class="${us.suspended ? 'red' : ''}">${us.suspended}</b></div>
+      <div class="row u42"><span>Demo accounts</span><b>${us.demo}</b></div>
+      <div class="cc-bar"><i class="cc-fill" data-w="${Math.round((us.active / total) * 100)}"></i></div>
+      <div class="muted u11">${Math.round((us.active / total) * 100)}% of users were active in the last 24h</div>`);
+      ustats.querySelectorAll('.cc-fill').forEach((i) => { i.style.width = `${i.dataset.w}%`; });
+    }
+    const recent = $('#cc-recent');
+    if (recent) setHtml(recent, s.recent.length ? s.recent.map((r) => `
+      <div class="row u11"><span>${r.kind === 'trade' ? ic('trend-up') : r.kind === 'register' ? ic('user') : r.kind === 'kyc' ? ic('shield') : ic('withdraw')} ${esc(r.text)}</span><span class="muted">${new Date(r.t).toLocaleString()}</span></div>`).join('<hr class="divider"/>')
+      : '<div class="empty">No activity yet</div>');
+    const health = $('#adm-health');
+    if (health) setHtml(health, (w && w.health || []).length ? (w.health).map(admHealthRow).join('<hr class="divider"/>') : '<div class="empty">All clear</div>');
+    const bell = $('#adm-badge');
+    if (bell) {
+      const n = q.pendingWithdrawals + q.pendingDeposits + q.pendingKyc + q.openSupport;
+      bell.textContent = n > 99 ? '99+' : n || '';
+      bell.classList.toggle('hidden', !n);
+    }
+  } catch (e) { const kpis = $('#cc-kpis'); if (kpis) kpis.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+async function admMarkets(pane) {
+  pane.innerHTML = `
+    <div class="card"><h3>Markets &mdash; live view</h3>
+      <div class="row u12"><span>Market status</span><button id="btn-pause" class="btn small ghost">&hellip;</button></div>
+      <div class="row u12"><span>Trading hours &mdash; Mon 00:00 &rarr; Sat 00:00 EAT</span><button id="btn-hours" class="btn small ghost">&hellip;</button></div>
+      <div id="wt-markets" class="u17"></div></div>
     <div class="card"><h3>${ic('globe')} World price feed</h3><p class="sub">Reference prices update automatically from real world futures converted to UGX. The demand/supply engine still moves prices inside the published band around the reference.</p><div id="feed-status" class="muted u42"></div>
       <div class="row u12"><span>Automatic updates</span><button id="btn-feed-toggle" class="btn small ghost">&hellip;</button></div>
       <div class="row u12"><span>Poll interval (ms, min 2000)</span><span><input id="feed-poll" type="number" min="2000" step="500" class="u63" /><button id="btn-feed-poll" class="btn small primary">Set</button></span></div>
-    </div>`;
+    </div>
+    <div class="card"><h3>Reference prices &mdash; oracle (UGX)</h3><p class="sub">The house may drift max &plusmn;40% around these operator-set reference prices (tunable via AGRO_REFERENCE_BAND_PCT).</p><div id="seed-list"></div><button id="btn-seed" class="btn primary">Apply reference prices</button></div>`;
   try {
     const w = await api('admin/watchtower');
-    S.moneyFlags = w.moneyFlags || S.moneyFlags; S.adminBots = w.bots; S.adminTreasury = w.treasury; S.autopay = w.autopay; S.feedState = w.priceFeed; S.paused = !!w.paused;
-    const st = $('#wt-stats');
-    if (st) setHtml(st, `
-      <div class="stat"><div class="v">${fmt(w.treasury.balanceUgx)}</div><div class="k">Treasury UGX</div></div>
-      <div class="stat"><div class="v">${fmt(w.bots.capitalUgx)}</div><div class="k">House equity</div></div>
-      <div class="stat"><div class="v">${w.stats.users}</div><div class="k">Users (+${w.totals.newUsersToday} today)</div></div>
-      <div class="stat"><div class="v">${w.stats.openPositions}</div><div class="k">Open positions</div></div>
-      <div class="stat"><div class="v">${fmt(w.stats.openNotionalUgx)}</div><div class="k">Open notional</div></div>
-      <div class="stat"><div class="v">${w.totals.tradesToday}</div><div class="k">Trades today</div></div>
-      <div class="stat"><div class="v">${w.totals.txsToday}</div><div class="k">Ledger entries today</div></div>
-      <div class="stat"><div class="v">${fmt(w.stats.lpTotalUgx)}</div><div class="k">Liquidity UGX</div></div>
-      <div class="stat"><div class="v">${fmt(w.treasury.feesUgx)}</div><div class="k">Fees earned</div></div>
-      <div class="stat"><div class="v">${fmt(w.stats.vaultTvlUgx)}</div><div class="k">Vault TVL</div></div>`);
-    const health = $('#adm-health');
-    if (health) setHtml(health, (w.health || []).map(admHealthRow).join('<hr class="divider"/>'));
+    S.feedState = w.priceFeed; S.paused = !!w.paused;
+    const bp0 = $('#btn-pause');
+    if (bp0) bp0.textContent = w.paused ? 'Resume market' : 'Pause market';
     const wm = $('#wt-markets');
     if (wm) setHtml(wm, w.markets.map((m) => `
       <div class="row u42">
         <span><b>${m.id}</b></span>
-        <span class="muted">${fmt(m.priceUgx)} UGX (&theta; ${fmt(m.thetaUgx)}) &bull; spr ${m.spreadBps}bps &bull; inv ${fmt(m.houseInventoryUgx)} (${m.invUsagePct}% of limit) &bull; vol ${fmt(m.volume24h)} &bull; LP ${fmt(m.lpUgx)}${m.lastHouseFlow ? ` &bull; <span class="green">house ${m.lastHouseFlow.side === 'long' ? 'bought' : 'sold'} ${fmt(m.lastHouseFlow.notionalUgx)} ${m.lastHouseFlow.agoSec}s ago</span>` : ''}</span>
+        <span class="muted">${fmt(m.priceUgx)} UGX (&theta; ${fmt(m.thetaUgx)}) &bull; spr ${m.spreadBps}bps &bull; inv ${fmt(m.houseInventoryUgx)} (${m.invUsagePct}% of limit) &bull; vol ${fmt(m.volume24h)} &bull; LP ${fmt(m.lpUgx)}${m.lastHouseFlow ? ` &bull; <span class="green">last ${m.lastHouseFlow.side === 'long' ? 'buy' : 'sell'} ${fmt(m.lastHouseFlow.notionalUgx)} ${m.lastHouseFlow.agoSec}s ago</span>` : ''}</span>
       </div>`).join('<hr class="divider"/>'));
     const feedEl = $('#feed-status');
     if (feedEl) {
@@ -3597,7 +3686,36 @@ async function admOverview(pane) {
       const ft = $('#btn-feed-toggle'); if (ft) ft.textContent = f.enabled ? 'Auto: ON (turn off)' : 'Auto: OFF (turn on)';
       const pi = $('#feed-poll'); if (pi && !pi.value) pi.value = f.pollMs;
     }
-  } catch (e) { const st = $('#wt-stats'); if (st) st.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+  } catch (e) { const wm = $('#wt-markets'); if (wm) wm.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+  if (S.marketHours) { const bh = $('#btn-hours'); if (bh) bh.textContent = S.marketHours.force === 'open' ? 'Forced open - back to schedule' : S.marketHours.open ? 'Open now (on schedule)' : 'Closed - force open'; }
+  const seed = $('#seed-list');
+  if (seed && !seed.children.length) {
+    seed.innerHTML = S.commodities.map((c) => `
+      <div class="row u57"><span>${c.name}</span><input data-seed="${c.symbol}" type="number" value="${c.ugx}" class="u64" /></div>`).join('');
+  }
+  const bp = $('#btn-pause');
+  if (bp) bp.onclick = async () => {
+    try { const r = await api('admin/pause', 'POST', { paused: !S.paused }); S.paused = r.paused; toast(r.paused ? 'Market paused' : 'Market resumed'); refreshMarkets(); renderTab('admin', true); }
+    catch (e) { toast(e.message, true); }
+  };
+  const sd = $('#btn-seed');
+  if (sd) sd.onclick = async () => {
+    const prices = {};
+    pane.querySelectorAll('[data-seed]').forEach((i) => { if (Number(i.value) > 0) prices[i.dataset.seed] = Number(i.value); });
+    try { await api('admin/seed', 'POST', { prices }); toast('Prices seeded'); refreshMarkets(); }
+    catch (e) { toast(e.message, true); }
+  };
+  const bh = $('#btn-hours');
+  if (bh) bh.onclick = async () => {
+    const force = (S.marketHours && S.marketHours.force === 'open') ? '' : 'open';
+    try {
+      const r = await api('admin/markethours', 'POST', { force });
+      S.marketHours = r.marketHours;
+      toast(force === 'open' ? 'Market forced open (overrides schedule)' : 'Back to schedule: Mon 00:00 - Sat 00:00 EAT');
+      refreshMarkets();
+      renderTab('admin', true);
+    } catch (e) { toast(e.message, true); }
+  };
   const ft = $('#btn-feed-toggle');
   if (ft) ft.onclick = async () => {
     try { const r = await api('admin/autoprices', 'POST', { enabled: !(S.feedState && S.feedState.enabled) }); S.feedState = r.priceFeed; toast(r.priceFeed.enabled ? 'Auto world prices ON' : 'Auto world prices OFF'); renderTab('admin', true); }
@@ -3615,11 +3733,10 @@ async function admOverview(pane) {
 async function admUsers(pane) {
   pane.innerHTML = `
     <div class="card"><h3>People on the platform</h3>
-      <p class="sub">Every account with balance, open exposure, KYC and location-check status. Tap a row to open the user's full file: positions with live PnL, ledger, deposits and withdrawals.</p>
+      <p class="sub">Every account with balance, open exposure, KYC and location-check status. Tap a row to open the user's full file: positions with live PnL, ledger, deposits and withdrawals — plus suspend, role and sign-out controls.</p>
       <input id="adm-user-q" placeholder="Search username or email" autocomplete="off" />
       <div id="adm-users" class="u12"></div>
-    </div>
-    <div class="card"><h3>ID verifications (KYC)</h3><div id="admin-kyc"></div></div>`;
+    </div>`;
   let timer = null;
   const load = async () => {
     const qEl = $('#adm-user-q');
@@ -3643,7 +3760,14 @@ async function admUsers(pane) {
   };
   const qi = $('#adm-user-q');
   if (qi) qi.oninput = () => { clearTimeout(timer); timer = setTimeout(load, 300); };
+  if (S.adminSearchQ && qi) { qi.value = S.adminSearchQ; S.adminSearchQ = ''; }
   load();
+}
+
+async function admKyc(pane) {
+  pane.innerHTML = `<div class="card"><h3>${ic('shield')} ID verifications (KYC)</h3>
+    <p class="sub">Approving KYC unlocks higher daily deposit and withdrawal limits for the user. Rejections need a note and are audit-logged.</p>
+    <div id="admin-kyc"><p class="muted">Loading&hellip;</p></div></div>`;
   try {
     const r = await api('admin/kyc');
     const el2 = $('#admin-kyc');
@@ -3663,7 +3787,7 @@ async function admUsers(pane) {
     el2.querySelectorAll('[data-kyc-reject]').forEach((b) => {
       b.onclick = async () => { try { await api(`admin/kyc/${b.dataset.kycReject}/review`, 'POST', { approve: false }); toast('KYC rejected'); renderTab('admin', true); } catch (e) { toast(e.message, true); } };
     });
-  } catch (e) { /* queue fetch failed */ }
+  } catch (e) { const el2 = $('#admin-kyc'); if (el2) el2.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
 
 async function toggleAdmUser(username, row) {
@@ -3686,14 +3810,40 @@ async function toggleAdmUser(username, row) {
     const wdRows = r.withdrawals.length ? r.withdrawals.map((x) => `
       <div class="row u11"><span><b>withdrawal</b> ${esc(x.method)} &rarr; ${esc(x.address || x.phone || '')}</span><span class="muted">${fmt(x.amount)} UGX &bull; ${esc(x.status)} &bull; ${x.createdAt || x.t ? new Date(x.createdAt || x.t).toLocaleString() : '-'}</span></div>`).join('<hr class="divider"/>') : '<div class="empty">No withdrawals</div>';
     detail.innerHTML = `
-      <div class="row"><b>${esc(u.username)}</b><span class="muted">${esc(u.email || 'no email')} &bull; balance ${fmt(u.balance)} ${esc(u.currency)} &bull; kyc ${esc(u.kycStatus)}${u.kycFullName ? ` (${esc(u.kycFullName)})` : ''}</span></div>
+      <div class="row"><b>${esc(u.username)}</b><span class="muted">${esc(u.email || 'no email')} &bull; balance ${fmt(u.balance)} ${esc(u.currency)} &bull; kyc ${esc(u.kycStatus)}${u.kycFullName ? ` (${esc(u.kycFullName)})` : ''}${u.suspended ? ' &bull; <span class="badge rejected">suspended</span>' : ''}${u.role && u.role !== 'user' ? ` &bull; role ${esc(u.role)}` : ''}</span></div>
       <p class="sub u11">Open positions (live PnL at the house price)</p>${posRows}
       <p class="sub u11">Recent ledger</p>${txRows}
       <p class="sub u11">Deposits</p>${depRows}
-      <p class="sub u11">Withdrawals</p>${wdRows}`;
+      <p class="sub u11">Withdrawals</p>${wdRows}
+      <p class="sub u11">Account management (audit-logged, 2FA-checked)</p>
+      <div class="row u12 adm-actions">
+        ${u.suspended
+          ? `<button class="btn small primary" data-mgmt="unsuspend" data-user="${esc(u.username)}">${ic('check')} Unsuspend</button>`
+          : `<button class="btn small sell" data-mgmt="suspend" data-user="${esc(u.username)}">${ic('stop')} Suspend</button>`}
+        <button class="btn small ghost" data-mgmt="signout" data-user="${esc(u.username)}">${ic('x')} Sign out all devices</button>
+        <button class="btn small ghost" data-mgmt="role" data-user="${esc(u.username)}" data-role="${esc(u.role || 'user')}">${ic('user')} Set role</button>
+      </div>`;
+    detail.querySelectorAll('[data-mgmt]').forEach((b) => {
+      b.onclick = () => admManageUser(b.dataset.mgmt, b.dataset.user, b.dataset.role);
+    });
   } catch (e) {
     detail.innerHTML = `<span class="red">${esc(e.message)}</span>`;
   }
+}
+
+async function admManageUser(action, username, currentRole) {
+  if (action === 'role') {
+    const role = prompt(`Role for @${username} (user or support; admins are managed in code)`, currentRole === 'support' ? 'support' : 'user');
+    if (role !== 'user' && role !== 'support') return;
+    try { await adminApi('admin/users/manage', 'POST', { username, action: 'role', role, reason: `role set to ${role}` }); toast(`@${username} role set to ${role}`); renderTab('admin', true); }
+    catch (e) { toast(e.message, true); }
+    return;
+  }
+  const verb = action === 'suspend' ? 'suspend' : action === 'unsuspend' ? 'unsuspend' : 'sign out all devices for';
+  const reason = prompt(`Reason to ${verb} @${username} (recorded in the audit log)`);
+  if (!reason || !reason.trim()) { toast('A reason is required — action cancelled', true); return; }
+  try { await adminApi('admin/users/manage', 'POST', { username, action, reason: reason.trim() }); toast(`Done: ${verb} @${username}`); renderTab('admin', true); }
+  catch (e) { toast(e.message, true); }
 }
 
 async function admPositions(pane) {
@@ -3721,10 +3871,6 @@ async function admPositions(pane) {
 
 async function admMoney(pane) {
   pane.innerHTML = `
-    <div class="card"><h3>Money switches</h3><p class="sub">Stop money movement in one tap without touching the market. The daily payout cap is set by environment variable.</p>
-      <div class="row u12"><span>Deposits</span><button id="btn-dep-switch" class="btn small ghost">&hellip;</button></div>
-      <div class="row u12"><span>Withdrawals</span><button id="btn-wd-switch" class="btn small ghost">&hellip;</button></div>
-      <div id="payout-cap" class="muted u62"></div></div>
     <div class="card"><h3>AGROTRADE wallet</h3><div id="admin-wallet"><p class="muted">Loading&hellip;</p></div></div>
     <div class="card"><h3>&#8383; Crypto deposit wallets</h3><p class="sub">Receiving addresses for BNB Chain (BEP20), X Layer and Solana are pinned by environment variables - users send USDT here and submit the TxID; you verify and approve each deposit below.</p><div id="admin-wallets"></div><button id="btn-save-wallets" class="btn primary u12">Save addresses</button><div id="autopay-status" class="muted u44"></div></div>
     <div class="card"><h3>Pending deposits</h3><div id="admin-deposits"></div></div>
@@ -3732,21 +3878,12 @@ async function admMoney(pane) {
   try {
     const r = await api('admin/watchtower');
     S.moneyFlags = r.moneyFlags || S.moneyFlags; S.autopay = r.autopay;
-    const ds = $('#btn-dep-switch'); const ws = $('#btn-wd-switch');
-    if (ds) ds.textContent = r.moneyFlags && r.moneyFlags.depositsPaused ? 'Paused - tap to open' : 'Open - tap to pause';
-    if (ws) ws.textContent = r.moneyFlags && r.moneyFlags.withdrawalsPaused ? 'Paused - tap to open' : 'Open - tap to pause';
-    const pc = $('#payout-cap');
-    if (pc) pc.textContent = `Payout cap: ${fmt(r.payoutCapUgx)} UGX/day - paid today: ${fmt(r.paidTodayUgx)} UGX${r.totpRequired ? ' - admin 2FA on' : ''}`;
     const ap = $('#autopay-status');
     if (ap) setHtml(ap, r.autopay?.configured
       ? `${ic('bolt')} Auto-pay: ${esc(r.autopay.exchange || 'connected')} - pay crypto withdrawals straight from pending requests`
       : 'Auto-pay: not connected - set AGRO_HOT_EVM_KEY (AGROTRADE wallet) on the server to pay withdrawals automatically (payouts stay manual until then)');
     loadAdminWallet();
   } catch (e) { /* watchtower fetch failed */ }
-  const dsw = $('#btn-dep-switch');
-  if (dsw) dsw.onclick = async () => { try { const r = await api('admin/money-flags', 'POST', { depositsPaused: !(S.moneyFlags && S.moneyFlags.depositsPaused) }); S.moneyFlags = r.moneyFlags; toast(r.moneyFlags.depositsPaused ? 'Deposits paused' : 'Deposits open'); renderTab('admin', true); } catch (e) { toast(e.message, true); } };
-  const wsw = $('#btn-wd-switch');
-  if (wsw) wsw.onclick = async () => { try { const r = await api('admin/money-flags', 'POST', { withdrawalsPaused: !(S.moneyFlags && S.moneyFlags.withdrawalsPaused) }); S.moneyFlags = r.moneyFlags; toast(r.moneyFlags.withdrawalsPaused ? 'Withdrawals paused' : 'Withdrawals open'); renderTab('admin', true); } catch (e) { toast(e.message, true); } };
   try {
     const r = await api('wallets');
     const box = $('#admin-wallets');
@@ -3803,12 +3940,30 @@ async function admMoney(pane) {
 
 async function admActivity(pane) {
   pane.innerHTML = `
-    <div class="card"><h3>Admin audit log &mdash; every protected action</h3>
+    <div class="card"><h3>${ic('bell')} Admin alerts &amp; notifications</h3>
+      <p class="sub">Centralized alerts: large withdrawals, failed logins, FX pauses and support escalations. Every protected action is also in System logs.</p>
+      <div id="wt-notifs"><p class="muted">Loading&hellip;</p></div></div>`;
+  try {
+    const w = await api('admin/watchtower');
+    const n = $('#wt-notifs');
+    if (n) setHtml(n, (w.adminAlerts || []).length
+      ? w.adminAlerts.map((x) => `<div class="row u11"><span>${esc(x.message || x.text || '')}</span><span class="muted">${x.t ? new Date(x.t).toLocaleString() : esc(x.status || '')}</span></div>`).join('<hr class="divider"/>')
+      : '<div class="empty">No notifications yet</div>');
+  } catch (e) { const n = $('#wt-notifs'); if (n) n.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+async function admLogs(pane) {
+  pane.innerHTML = `
+    <div class="card"><h3>${ic('layers')} Audit log &mdash; every protected action</h3>
       <p class="sub">Hash-chained: every entry commits to the one before it. The off-box mirror (platform log / AGRO_AUDIT_FILE / webhook) proves tampering - verify with scripts/verify-audit.mjs.</p>
-      <input id="adm-audit-q" placeholder="Filter by action, actor or details (e.g. withdrawal, deposit, shock)" autocomplete="off" />
-      <div id="wt-audit"></div></div>
-    <div class="card"><h3>SMS notifications (recent)</h3><div id="wt-notifs"></div></div>`;
+      <div id="cc-chain" class="muted u11"></div>
+      <input id="adm-audit-q" placeholder="Filter by action, actor or details (e.g. withdrawal, suspend, shock)" autocomplete="off" />
+      <div id="wt-audit"><p class="muted">Loading&hellip;</p></div></div>
+    <div class="card"><h3>Security events</h3>
+      <p class="sub">Failed logins, lockouts and password resets, straight from the audit chain.</p>
+      <div id="cc-sec"><p class="muted">Loading&hellip;</p></div></div>`;
   let timer = null;
+  const SEC = ['login_locked', 'password_reset_via_phrase', 'user_suspended', 'user_unsuspended', 'user_sessions_revoked', 'user_role_changed'];
   const loadAudit = async () => {
     const qEl = $('#adm-audit-q');
     const q = qEl ? qEl.value.trim() : '';
@@ -3821,24 +3976,31 @@ async function admActivity(pane) {
           <div class="row u11"><span><b>${esc(a.action)}</b> <span class="muted">by ${esc(a.actor)}</span>${a.details ? ` - ${esc(a.details)}` : ''} <span class="muted">#${a.seq}</span></span>
           <span class="muted">${new Date(a.t).toLocaleString()}</span></div>`).join('<hr class="divider"/>')
         : '<div class="empty">Nothing matches that filter</div>');
-    } catch (e) { toast(e.message, true); }
+      const chain = $('#cc-chain');
+      if (chain) chain.innerHTML = r.head
+        ? `<span class="badge approved">hash chain live</span> <code class="u40">${esc(String(r.head).slice(0, 16))}&hellip;</code>`
+        : '<span class="badge pending">empty chain</span>';
+      const sec = $('#cc-sec');
+      if (sec) {
+        const events = r.log.filter((a) => SEC.includes(a.action));
+        setHtml(sec, events.length
+          ? events.map((a) => `<div class="row u11"><span><b>${esc(a.action)}</b> <span class="muted">${esc(a.details || '')}</span></span><span class="muted">${new Date(a.t).toLocaleString()}</span></div>`).join('<hr class="divider"/>')
+          : '<div class="empty">No security events in the latest 200 entries</div>');
+      }
+    } catch (e) { const box = $('#wt-audit'); if (box) box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
   };
   const qi = $('#adm-audit-q');
   if (qi) qi.oninput = () => { clearTimeout(timer); timer = setTimeout(loadAudit, 300); };
   loadAudit();
-  try {
-    const w = await api('admin/watchtower');
-    const n = $('#wt-notifs');
-    if (n) setHtml(n, (w.notifications || []).length
-      ? w.notifications.map((x) => `<div class="row u11"><span>${esc(x.message)}</span><span class="muted">${esc(x.status)}</span></div>`).join('<hr class="divider"/>')
-      : '<div class="empty">No notifications yet</div>');
-  } catch (e) { /* skip */ }
 }
 
 async function admControls(pane) {
   pane.innerHTML = `
-    <div class="card"><h3>Market control</h3>
-      <div class="row"><span>Market status</span><button id="btn-pause" class="btn small ghost">&hellip;</button></div>
+    <div class="card"><h3>${ic('lock')} Money kill switches</h3><p class="sub">Stop money movement in one tap without touching the market. The daily payout cap is set by environment variable.</p>
+      <div class="row u12"><span>Deposits</span><button id="btn-dep-switch" class="btn small ghost">&hellip;</button></div>
+      <div class="row u12"><span>Withdrawals</span><button id="btn-wd-switch" class="btn small ghost">&hellip;</button></div>
+      <div id="payout-cap" class="muted u62"></div></div>
+    <div class="card"><h3>${ic('bot')} Market-making bots &amp; treasury</h3>
       <div class="row u12"><span>Market-making bots</span><button id="btn-bots" class="btn small ghost">&hellip;</button></div>
       <div class="row u12"><span>Fund bots (UGX)</span>
         <span><input id="bot-fund" type="number" placeholder="5000000" class="u61" /><button id="btn-fund-bots" class="btn small primary">Fund</button></span>
@@ -3846,28 +4008,32 @@ async function admControls(pane) {
       <div class="row u12"><span>Fund treasury (UGX)</span>
         <span><input id="trs-fund" type="number" placeholder="10000000" class="u61" /><button id="btn-fund-treasury" class="btn small primary">Fund</button></span>
       </div>
-      <div class="row u12"><span>Trading hours &mdash; Mon 00:00 &rarr; Sat 00:00 EAT</span><button id="btn-hours" class="btn small ghost">&hellip;</button></div>
     </div>
-    <div class="card"><h3>Reference prices &mdash; oracle (UGX)</h3><p class="sub">The house may drift max &plusmn;40% around these operator-set reference prices (tunable via AGRO_REFERENCE_BAND_PCT).</p><div id="seed-list"></div><button id="btn-seed" class="btn primary">Apply reference prices</button></div>`;
+    <div class="card"><h3>${ic('shield')} Security policies</h3>
+      <p class="sub">Admin login uses the 12-word recovery phrase plus TOTP 2FA when AGRO_ADMIN_TOTP_SECRET is set. IP allowlisting is controlled by AGRO_ADMIN_IPS. Every protected action lands in the hash-chained audit log.</p>
+      <div id="sec-status" class="muted u42"><p class="muted">Loading&hellip;</p></div></div>`;
   try {
     const w = await api('admin/watchtower');
-    S.adminBots = w.bots; S.adminTreasury = w.treasury; S.paused = !!w.paused;
-    const bp = $('#btn-pause');
-    if (bp) bp.textContent = w.paused ? 'Resume market' : 'Pause market';
+    S.moneyFlags = w.moneyFlags || S.moneyFlags; S.adminBots = w.bots; S.adminTreasury = w.treasury;
+    const ds = $('#btn-dep-switch'); const ws = $('#btn-wd-switch');
+    if (ds) ds.textContent = w.moneyFlags && w.moneyFlags.depositsPaused ? 'Paused - tap to open' : 'Open - tap to pause';
+    if (ws) ws.textContent = w.moneyFlags && w.moneyFlags.withdrawalsPaused ? 'Paused - tap to open' : 'Open - tap to pause';
+    const pc = $('#payout-cap');
+    if (pc) pc.textContent = `Payout cap: ${fmt(w.payoutCapUgx)} UGX/day - paid today: ${fmt(w.paidTodayUgx)} UGX${w.totpRequired ? ' - admin 2FA on payouts' : ''}`;
     const bb = $('#btn-bots');
     if (bb) bb.textContent = w.bots.enabled ? 'Bots: ON (turn off)' : 'Bots: OFF (turn on)';
-  } catch (e) { /* skip */ }
-  if (S.marketHours) { const bh = $('#btn-hours'); if (bh) bh.textContent = S.marketHours.force === 'open' ? 'Forced open - back to schedule' : S.marketHours.open ? 'Open now (on schedule)' : 'Closed - force open'; }
-  const seed = $('#seed-list');
-  if (seed && !seed.children.length) {
-    seed.innerHTML = S.commodities.map((c) => `
-      <div class="row u57"><span>${c.name}</span><input data-seed="${c.symbol}" type="number" value="${c.ugx}" class="u64" /></div>`).join('');
-  }
-  const bp = $('#btn-pause');
-  if (bp) bp.onclick = async () => {
-    try { const r = await api('admin/pause', 'POST', { paused: !S.paused }); S.paused = r.paused; toast(r.paused ? 'Market paused' : 'Market resumed'); refreshMarkets(); renderTab('admin', true); }
-    catch (e) { toast(e.message, true); }
-  };
+    const sec = $('#sec-status');
+    if (sec) {
+      setHtml(sec, `
+        <div class="row u12"><span>TOTP 2FA (admin actions)</span><span>${w.totpRequired ? '<span class="badge approved">enforced</span>' : '<span class="badge pending">optional (no AGRO_ADMIN_TOTP_SECRET)</span>'}</span></div>
+        <div class="row u12"><span>Off-box audit sink</span><span>${w.auditSinkConfigured ? '<span class="badge approved">configured</span>' : '<span class="badge rejected">not configured (AGRO_AUDIT_WEBHOOK)</span>'}</span></div>
+        <div class="row u12"><span>Admin IP allowlist</span><span>${w.adminIpsConfigured ? '<span class="badge approved">configured</span>' : '<span class="badge pending">open (AGRO_ADMIN_IPS)</span>'}</span></div>`);
+    }
+  } catch (e) { const pc = $('#payout-cap'); if (pc) pc.textContent = e.message; }
+  const dsw = $('#btn-dep-switch');
+  if (dsw) dsw.onclick = async () => { try { const r = await adminApi('admin/money-flags', 'POST', { depositsPaused: !(S.moneyFlags && S.moneyFlags.depositsPaused) }); S.moneyFlags = r.moneyFlags; toast(r.moneyFlags.depositsPaused ? 'Deposits paused' : 'Deposits open'); renderTab('admin', true); } catch (e) { toast(e.message, true); } };
+  const wsw = $('#btn-wd-switch');
+  if (wsw) wsw.onclick = async () => { try { const r = await adminApi('admin/money-flags', 'POST', { withdrawalsPaused: !(S.moneyFlags && S.moneyFlags.withdrawalsPaused) }); S.moneyFlags = r.moneyFlags; toast(r.moneyFlags.withdrawalsPaused ? 'Withdrawals paused' : 'Withdrawals open'); renderTab('admin', true); } catch (e) { toast(e.message, true); } };
   const bb = $('#btn-bots');
   if (bb) bb.onclick = async () => {
     try { const r = await api('admin/bots', 'POST', { enabled: !S.adminBots?.enabled }); S.adminBots = r.bots; toast(r.bots.enabled ? 'Bots ON' : 'Bots OFF'); renderTab('admin', true); }
@@ -3883,24 +4049,39 @@ async function admControls(pane) {
     try { const r = await api('admin/treasury', 'POST', { fundUgx: Number($('#trs-fund').value) }); S.adminTreasury = r.treasury; toast('Treasury funded'); renderTab('admin', true); }
     catch (e) { toast(e.message, true); }
   };
-  const sd = $('#btn-seed');
-  if (sd) sd.onclick = async () => {
-    const prices = {};
-    pane.querySelectorAll('[data-seed]').forEach((i) => { if (Number(i.value) > 0) prices[i.dataset.seed] = Number(i.value); });
-    try { await api('admin/seed', 'POST', { prices }); toast('Prices seeded'); refreshMarkets(); }
-    catch (e) { toast(e.message, true); }
-  };
-  const bh = $('#btn-hours');
-  if (bh) bh.onclick = async () => {
-    const force = (S.marketHours && S.marketHours.force === 'open') ? '' : 'open';
-    try {
-      const r = await api('admin/markethours', 'POST', { force });
-      S.marketHours = r.marketHours;
-      toast(force === 'open' ? 'Market forced open (overrides schedule)' : 'Back to schedule: Mon 00:00 - Sat 00:00 EAT');
-      refreshMarkets();
-      renderTab('admin', true);
-    } catch (e) { toast(e.message, true); }
-  };
+}
+
+async function admReports(pane) {
+  pane.innerHTML = `
+    <div class="card"><h3>${ic('book')} Financial report</h3><p class="sub">Fee revenue, platform balances and money flows by status, for reconciliation and accounting.</p>
+      <div id="cc-reports"><p class="muted">Loading&hellip;</p></div></div>
+    <div class="card"><h3>Volume by market</h3><div id="cc-rep-markets"></div></div>`;
+  try {
+    const r = await api('admin/reports');
+    const box = $('#cc-reports');
+    if (!box) return;
+    const statusTable = (title, map) => {
+      const rows = Object.entries(map || {});
+      return `<p class="sub u11">${title}</p>${rows.length
+        ? rows.map(([st, v]) => `<div class="row u42"><span class="badge ${st === 'approved' || st === 'credited' ? 'approved' : st === 'rejected' ? 'rejected' : 'pending'}">${esc(st)}</span><span>${v.count} &bull; ${fmt(v.amountUgx)} UGX</span></div>`).join('<hr class="divider"/>')
+        : '<div class="empty">None recorded</div>'}`;
+    };
+    setHtml(box, `
+      <div class="row u42"><span>Treasury fees earned</span><b>${fmt(r.fees.treasuryUgx)} UGX</b></div>
+      <div class="row u42"><span>LP pool fees accrued</span><b>${fmt(r.fees.lpUgx)} UGX</b></div>
+      <hr class="divider"/>
+      <div class="row u42"><span>User balances (real accounts)</span><b>${fmt(r.balances.userBalancesUgx)} UGX</b></div>
+      <div class="row u42"><span>Liquidity pool TVL</span><b>${fmt(r.balances.lpTvlUgx)} UGX</b></div>
+      <div class="row u42"><span>Vault TVL</span><b>${fmt(r.balances.vaultTvlUgx)} UGX</b></div>
+      <div class="row u42"><span>Treasury balance</span><b>${fmt(r.balances.treasuryUgx)} UGX</b></div>
+      <hr class="divider"/>
+      ${statusTable('Deposits by status', r.deposits)}
+      ${statusTable('Withdrawals by status', r.withdrawals)}`);
+    const mk = $('#cc-rep-markets');
+    if (mk) setHtml(mk, r.markets.length
+      ? r.markets.map((m) => `<div class="row u42"><span><b>${esc(m.id)}</b></span><span class="muted">24h volume ${fmt(m.volume24hUgx)} UGX &bull; LP fees ${fmt(m.lpAccruedUgx)} UGX</span></div>`).join('<hr class="divider"/>')
+      : '<div class="empty">No markets yet</div>');
+  } catch (e) { const box = $('#cc-reports'); if (box) box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
 
 async function reviewDeposit(id, approve) {
