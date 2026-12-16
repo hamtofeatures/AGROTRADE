@@ -390,6 +390,7 @@ async function refreshMarkets() {
     }
     saveMarketSnapshot(r);
     setOfflineBanner(false);
+    if (S.tab === 'trade') drawMainChart();   // first paint after login: markets often arrive after renderTab
   } catch (_) {
     if (S.markets && S.markets.length) { setOfflineBanner(navigator.onLine === false); return; }
     applyMarketSnapshot(loadMarketSnapshot(), true);
@@ -1198,8 +1199,21 @@ function chartSeries(m) {
   const def = TF_DEFS[tf];
   let cs = (m[def.candles] || []).slice();
   if (def.aggMs) cs = aggCandles(cs, def.aggMs);
-  if (cs.length < 2) cs = (m.candles || []).slice();
-  return { cs, def, tf };
+  const fallback = cs.length < 2;
+  if (fallback) cs = (m.candles || []).slice();
+  return { cs, def, tf, fallback };
+}
+
+// Append an alpha channel to a CSS color without assuming 6-digit hex:
+// handles #rgb, #rrggbb and rgb(); unknown formats are returned untouched.
+function withAlpha(col, alphaHex) {
+  const c = String(col || '').trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(c)) return c + alphaHex;
+  const m3 = /^#([0-9a-fA-F]{3})$/.exec(c);
+  if (m3) return '#' + [...m3[1]].map((ch) => ch + ch).join('') + alphaHex;
+  const rgb = /^rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/.exec(c);
+  if (rgb) return `rgba(${rgb[1]},${rgb[2]},${rgb[3]},${parseInt(alphaHex, 16) / 255})`;
+  return c;
 }
 
 function niceStep(range, target) {
@@ -1248,15 +1262,18 @@ function drawMainChart() {
   const cap = $('#chart-caption');
   const cMuted = cssVar('--muted'), cLine = cssVar('--line'), cText = cssVar('--text'), cUp = cssVar('--green'), cDn = cssVar('--red'), cPanel = cssVar('--panel-2');
   const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-  if (!m || !m.candles || m.candles.length < 2) {
+  const hasAny = m && ((m.candles && m.candles.length) || (m.hourCandles && m.hourCandles.length) || (m.dayCandles && m.dayCandles.length));
+  if (!m || !hasAny) {
     ctx.fillStyle = cMuted; ctx.font = `13px ${FONT}`; ctx.textAlign = 'center';
     ctx.fillText('Loading chart…', w / 2, h / 2); ctx.textAlign = 'left';
     return;
   }
-  const { cs, def, tf } = chartSeries(m);
+  const { cs, def, tf, fallback } = chartSeries(m);
   const key = `${S.selectedPair}|${tf}`;
   if (CV.key !== key) { CV.key = key; CV.vis = 0; CV.off = 0; CV.cross = null; }
-  if (cap) cap.textContent = `${def.caption} \u2022 drag to pan, pinch to zoom, tap for details`;
+  if (cap) cap.textContent = fallback
+    ? `${TF_DEFS['1m'].caption} • building ${def.caption.toLowerCase()} — not enough data yet • drag to pan, pinch to zoom, tap for details`
+    : `${def.caption} • drag to pan, pinch to zoom, tap for details`;
   const resetBtn = $('#btn-ch-reset');
   if (resetBtn) resetBtn.classList.toggle('hidden', !(CV.off > 0 || (CV.vis && Math.round(CV.vis) !== Math.min(Math.max(cs.length, 14), TF_VIS[tf] || 60))));
 
@@ -1272,7 +1289,7 @@ function drawMainChart() {
   let lo = Math.min(...vc.map((c) => c.l)), hi = Math.max(...vc.map((c) => c.h));
   const live = m.priceUgx;
   if (CV.off === 0 && live) { lo = Math.min(lo, live); hi = Math.max(hi, live); }
-  const posLines = (S.user?.positions || []).filter((p) => p.pair === S.selectedPair);
+  const posLines = (S.practice ? (S.user?.paper?.positions || []) : (S.user?.positions || [])).filter((p) => p.pair === S.selectedPair);
   if (!hi || hi === lo) { hi = (lo || 1) * 1.001; lo = (lo || 1) * 0.999; }
   const pad = (hi - lo) * 0.12; lo -= pad; hi += pad;
   const step = niceStep(hi - lo, 5);
@@ -1322,7 +1339,7 @@ function drawMainChart() {
     ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.lineJoin = 'round'; ctx.stroke();
     ctx.lineTo(X(v.last), g.mainBot); ctx.lineTo(X(v.first), g.mainBot); ctx.closePath();
     const grad = ctx.createLinearGradient(0, g.mainTop, 0, g.mainBot);
-    grad.addColorStop(0, col + '40'); grad.addColorStop(1, col + '00');
+    grad.addColorStop(0, withAlpha(col, '40')); grad.addColorStop(1, withAlpha(col, '00'));
     ctx.fillStyle = grad; ctx.fill();
   } else {
     const bw = Math.max(2, Math.min(16, v.slot * 0.68));
@@ -1388,7 +1405,7 @@ function drawMainChart() {
       const vol = cs[i].v || 0;
       if (!vol) continue;
       const hh = Math.max(1.5, (vol / vmax) * (vh - 16));
-      ctx.fillStyle = (cs[i].c >= cs[i].o ? cUp : cDn) + 'aa';
+      ctx.fillStyle = withAlpha(cs[i].c >= cs[i].o ? cUp : cDn, 'aa');
       ctx.fillRect(X(i) - bwv / 2, vb - hh, bwv, hh);
     }
     ctx.restore();
@@ -1424,7 +1441,7 @@ function drawMainChart() {
       const fy = (x) => st + sh / 2 - (x / mx) * (sh / 2 - 5);
       ctx.strokeStyle = cLine; ctx.beginPath(); ctx.moveTo(g.padL, fy(0)); ctx.lineTo(g.plotR, fy(0)); ctx.stroke();
       const bw2 = Math.max(1.5, Math.min(12, v.slot * 0.6));
-      for (let i = v.first; i <= v.last; i++) { const hv = mc[i] - sg[i]; ctx.fillStyle = (hv >= 0 ? cUp : cDn) + 'aa'; const y0 = fy(0), y1 = fy(hv); ctx.fillRect(X(i) - bw2 / 2, Math.min(y0, y1), bw2, Math.abs(y1 - y0) || 1); }
+      for (let i = v.first; i <= v.last; i++) { const hv = mc[i] - sg[i]; ctx.fillStyle = withAlpha(hv >= 0 ? cUp : cDn, 'aa'); const y0 = fy(0), y1 = fy(hv); ctx.fillRect(X(i) - bw2 / 2, Math.min(y0, y1), bw2, Math.abs(y1 - y0) || 1); }
       sline(mc, '#3b82f6', fy); sline(sg, '#f59e0b', fy);
       ctx.fillStyle = cMuted; ctx.fillText('MACD 12 26 9', g.padL + 6, st + 4);
       ctx.restore();
