@@ -3752,7 +3752,7 @@ async function admUsers(pane) {
     <div class="card"><h3>People on the platform</h3>
       <p class="sub">Every account with balance, open exposure, KYC and location-check status. Tap a row to open the user's full file: positions with live PnL, ledger, deposits and withdrawals — plus suspend, role and sign-out controls.</p>
       <input id="adm-user-q" placeholder="Search username or email" autocomplete="off" />
-      <div id="adm-users" class="u12"></div>
+      <div id="adm-users" class="tbl-wrap"></div>
     </div>`);
   let timer = null;
   const load = async () => {
@@ -3763,14 +3763,19 @@ async function admUsers(pane) {
       const box = $('#adm-users');
       if (!box) return;
       if (!r.users.length) { setHtml(box, '<div class="empty">No users match</div>'); return; }
-      setHtml(box, r.users.map((u) => `
-        <div class="adm-user" data-user="${esc(u.username)}">
-          <div class="row adm-user-row">
-            <span><b>${esc(u.username)}</b>${u.demo ? ' <span class="badge pending">demo</span>' : ''}<br/><span class="muted u11">${esc(u.country)} &bull; kyc ${esc(u.kycStatus)} &bull; loc ${esc(u.locStatus)} &bull; joined ${u.createdAt ? new Date(u.createdAt).toLocaleDateString() : '-'} &bull; last active ${u.lastActiveAt ? new Date(u.lastActiveAt).toLocaleString() : '-'}</span></span>
-            <span class="muted">${fmt(u.balance)} ${esc(u.currency)} &bull; ${u.positions} pos (${fmt(u.openNotionalUgx)}) &bull; ${u.txs} tx</span>
-          </div>
-        </div>`).join('<hr class="divider"/>'));
-      box.querySelectorAll('[data-user]').forEach((row) => {
+      const kycPill = (st) => `<span class="badge ${st === 'approved' ? 'approved' : st === 'pending' ? 'pending' : 'rejected'}">${esc(st)}</span>`;
+      setHtml(box, `<table class="adm-tbl"><thead><tr><th>User</th><th>Email</th><th class="num">Balance</th><th class="num">Positions</th><th>KYC</th><th>Last active</th></tr></thead><tbody>
+        ${r.users.map((u) => `
+        <tr data-user="${esc(u.username)}">
+          <td><b>${esc(u.username)}</b>${u.demo ? ' <span class="badge pending">demo</span>' : ''}<br/><span class="muted u11">${esc(u.country)} &bull; loc ${esc(u.locStatus)}</span></td>
+          <td class="muted u11">${esc(u.email || '\u2014')}</td>
+          <td class="num">${fmt(u.balance)} ${esc(u.currency)}</td>
+          <td class="num">${u.positions} <span class="muted u11">(${fmt(u.openNotionalUgx)})</span></td>
+          <td>${kycPill(u.kycStatus)}</td>
+          <td class="muted u11">${u.lastActiveAt ? new Date(u.lastActiveAt).toLocaleString() : '-'}</td>
+        </tr>`).join('')}
+        </tbody></table>`);
+      box.querySelectorAll('tr[data-user]').forEach((row) => {
         row.onclick = () => toggleAdmUser(row.dataset.user, row);
       });
     } catch (e) { toast(e.message, true); }
@@ -3809,11 +3814,18 @@ async function admKyc(pane) {
 
 async function toggleAdmUser(username, row) {
   const open = row.nextElementSibling;
-  if (open && open.classList.contains('adm-detail')) { open.remove(); return; }
-  const detail = document.createElement('div');
-  detail.className = 'adm-detail u12';
-  detail.innerHTML = '<div class="muted">Loading user file&hellip;</div>';
-  row.after(detail);
+  if (open && (open.classList.contains('adm-detail') || open.classList.contains('adm-detail-row'))) { open.remove(); return; }
+  const isRow = row.tagName === 'TR';
+  const holder = document.createElement(isRow ? 'tr' : 'div');
+  if (isRow) {
+    holder.className = 'adm-detail-row';
+    holder.innerHTML = '<td colspan="6"><div class="adm-detail u12"><div class="muted">Loading user file&hellip;</div></div></td>';
+  } else {
+    holder.className = 'adm-detail u12';
+    holder.innerHTML = '<div class="muted">Loading user file&hellip;</div>';
+  }
+  row.after(holder);
+  const detail = isRow ? holder.querySelector('.adm-detail') : holder;
   try {
     const r = await api(`admin/user/${encodeURIComponent(username)}`);
     const u = r.user;
@@ -3875,9 +3887,19 @@ async function admPositions(pane) {
     const r = await api('admin/positions');
     const pos = $('#adm-pos');
     if (pos) setHtml(pos, r.positions.length
-      ? r.positions.map((p) => `
-        <div class="row u42"><span><b>${esc(p.username)}</b>${p.demo ? ' <span class="badge pending">demo</span>' : ''} &bull; ${esc(p.pair)}</span>
-        <span class="muted"><b>${p.side.toUpperCase()}</b> ${fmt(p.qtyBase)} @ ${fmt(p.entryUgx)} &rarr; ${fmt(p.markUgx)} &bull; ${p.leverage}x &bull; margin ${fmt(p.margin)} &bull; <b class="${p.pnlUgx >= 0 ? 'green' : 'red'}">${p.pnlUgx >= 0 ? '+' : ''}${fmt(p.pnlUgx)} (${p.pnlPct}%)</b> &bull; ${new Date(p.openedAt).toLocaleString()}</span></div>`).join('<hr class="divider"/>')
+      ? `<div class="tbl-wrap"><table class="adm-tbl"><thead><tr><th>User</th><th>Pair</th><th>Side</th><th class="num">Entry &rarr; Mark</th><th class="num">Lev</th><th class="num">Margin</th><th class="num">PnL</th><th>Opened</th></tr></thead><tbody>
+        ${r.positions.map((p) => `
+        <tr>
+          <td><b>${esc(p.username)}</b>${p.demo ? ' <span class="badge pending">demo</span>' : ''}</td>
+          <td>${esc(p.pair)}</td>
+          <td><span class="pill ${p.side === 'long' ? 'up' : 'dn'}">${p.side.toUpperCase()}</span></td>
+          <td class="num">${fmt(p.entryUgx)} &rarr; ${fmt(p.markUgx)}</td>
+          <td class="num">${p.leverage}x</td>
+          <td class="num">${fmt(p.margin)}</td>
+          <td class="num ${p.pnlUgx >= 0 ? 'green' : 'red'}">${p.pnlUgx >= 0 ? '+' : ''}${fmt(p.pnlUgx)} <span class="muted u11">(${p.pnlPct}%)</span></td>
+          <td class="muted u11">${new Date(p.openedAt).toLocaleString()}</td>
+        </tr>`).join('')}
+        </tbody></table></div>`
       : '<div class="empty">No open positions right now</div>');
     const bm = $('#adm-bymarket');
     if (bm) setHtml(bm, r.byMarket.map((m) => `
@@ -3920,16 +3942,19 @@ async function admMoney(pane) {
     if (!el2) return;
     const pend = r.deposits.filter((d) => d.status === 'pending');
     if (!pend.length) { setHtml(el2, '<div class="empty">No pending deposits</div>'); return; }
-    setHtml(el2, pend.map((d) => `
-      <div class="pos-row">
-        <div class="row"><b>${esc(d.username)}</b><span>${fmt(d.amount)} UGX &bull; ${d.method === 'crypto' ? `&#8383; ${esc(d.asset)} ($${Number(d.amountUsd).toFixed(2)})` : esc(d.network)}</span></div>
-        <div class="row muted u11"><span>tx: <code>${esc(d.txId)}</code>${d.explorer ? ` <a class="link" href="${esc(d.explorer)}" target="_blank" rel="noopener">view on chain &#8599;</a>` : ''}</span></div>
-        ${d.autoNote ? `<div class="row muted u40"><span>${esc(d.autoNote)}</span></div>` : ''}
-        <div class="row u12">
+    setHtml(el2, `<div class="tbl-wrap"><table class="adm-tbl"><thead><tr><th>User</th><th class="num">Amount</th><th>Method</th><th>Tx</th><th>Actions</th></tr></thead><tbody>
+      ${pend.map((d) => `
+      <tr>
+        <td><b>${esc(d.username)}</b></td>
+        <td class="num">${fmt(d.amount)} UGX${d.method === 'crypto' ? ` <span class="muted u11">($${Number(d.amountUsd).toFixed(2)})</span>` : ''}</td>
+        <td class="u11">${d.method === 'crypto' ? `&#8383; ${esc(d.asset)}` : esc(d.network)}</td>
+        <td class="u11"><code class="u40">${esc(String(d.txId || '').slice(0, 18))}</code>${d.explorer ? ` <a class="link" href="${esc(d.explorer)}" target="_blank" rel="noopener">&#8599;</a>` : ''}</td>
+        <td><div class="row u12">
           <button class="btn small primary" data-approve-dep="${d.id}">${ic('check')} Approve</button>
           <button class="btn small sell" data-reject-dep="${d.id}">${ic('x')} Reject</button>
-        </div>
-      </div>`).join(''));
+        </div></td>
+      </tr>`).join('')}
+      </tbody></table></div>`);
     el2.querySelectorAll('[data-approve-dep]').forEach((b) => b.onclick = () => reviewDeposit(b.dataset.approveDep, true));
     el2.querySelectorAll('[data-reject-dep]').forEach((b) => b.onclick = () => reviewDeposit(b.dataset.rejectDep, false));
   } catch (e) { /* deposits fetch failed */ }
@@ -3939,16 +3964,19 @@ async function admMoney(pane) {
     if (!el2) return;
     const pend = r.withdrawals.filter((x) => x.status === 'pending');
     if (!pend.length) { setHtml(el2, '<div class="empty">No pending withdrawals</div>'); return; }
-    setHtml(el2, pend.map((x) => `
-      <div class="pos-row">
-        <div class="row"><b>${esc(x.username)}</b><span>${x.method === 'crypto' ? `&#8383; ${x.asset} - $${x.amountUsd} (net ${fmt(x.netUgx)} UGX after fee) &rarr; <code class="u40">${esc(x.address)}</code>` : `${fmt(x.amount)} UGX &rarr; ${esc(x.phone)}`}</span></div>
-        ${x.method === 'crypto' ? `<div class="row muted u40"><span>Send ${x.amountUsd} USD in ${x.asset} to this address, then paste the payout TxID when approving.</span></div>` : ''}
-        <div class="row u12">
-          ${x.method === 'crypto' && S.autopay?.configured ? `<button class="btn small" data-autopay-wd="${x.id}">${ic('bolt')} ${x.payout ? `Payout ${esc(x.payout.state)}` : `Pay via ${esc(S.autopay.exchange || 'exchange')}`}</button>` : ''}
-          <button class="btn small primary" data-pay-wd="${x.id}">${ic('check')} Paid &amp; approve</button>
+    setHtml(el2, `<div class="tbl-wrap"><table class="adm-tbl"><thead><tr><th>User</th><th class="num">Amount</th><th>Destination</th><th>Actions</th></tr></thead><tbody>
+      ${pend.map((x) => `
+      <tr>
+        <td><b>${esc(x.username)}</b></td>
+        <td class="num">${x.method === 'crypto' ? `$${x.amountUsd} <span class="muted u11">${esc(x.asset)}, net ${fmt(x.netUgx)} UGX</span>` : `${fmt(x.amount)} UGX`}</td>
+        <td class="u11"><code class="u40">${esc(x.address || x.phone || '')}</code></td>
+        <td><div class="row u12">
+          ${x.method === 'crypto' && S.autopay?.configured ? `<button class="btn small" data-autopay-wd="${x.id}">${ic('bolt')} ${x.payout ? `Payout ${esc(x.payout.state)}` : `Pay`}</button>` : ''}
+          <button class="btn small primary" data-pay-wd="${x.id}">${ic('check')} Paid</button>
           <button class="btn small sell" data-reject-wd="${x.id}">${ic('x')} Reject</button>
-        </div>
-      </div>`).join(''));
+        </div></td>
+      </tr>`).join('')}
+      </tbody></table></div>`);
     el2.querySelectorAll('[data-pay-wd]').forEach((b) => b.onclick = () => reviewWithdrawal(b.dataset.payWd, true));
     el2.querySelectorAll('[data-reject-wd]').forEach((b) => b.onclick = () => reviewWithdrawal(b.dataset.rejectWd, false));
     el2.querySelectorAll('[data-autopay-wd]').forEach((b) => b.onclick = () => autoPayWithdrawal(b.dataset.autopayWd));
@@ -3989,9 +4017,16 @@ async function admLogs(pane) {
       const box = $('#wt-audit');
       if (!box) return;
       setHtml(box, r.log.length
-        ? r.log.map((a) => `
-          <div class="row u11"><span><b>${esc(a.action)}</b> <span class="muted">by ${esc(a.actor)}</span>${a.details ? ` - ${esc(a.details)}` : ''} <span class="muted">#${a.seq}</span></span>
-          <span class="muted">${new Date(a.t).toLocaleString()}</span></div>`).join('<hr class="divider"/>')
+        ? `<table class="adm-tbl"><thead><tr><th>Time</th><th class="num">#</th><th>Action</th><th>Actor</th><th>Details</th></tr></thead><tbody>
+          ${r.log.map((a) => `
+          <tr>
+            <td class="muted u11">${new Date(a.t).toLocaleString()}</td>
+            <td class="num muted u11">${a.seq}</td>
+            <td><b>${esc(a.action)}</b></td>
+            <td class="muted">${esc(a.actor)}</td>
+            <td class="u11">${esc(a.details || '')}</td>
+          </tr>`).join('')}
+          </tbody></table>`
         : '<div class="empty">Nothing matches that filter</div>');
       const chain = $('#cc-chain');
       if (chain) chain.innerHTML = r.head
@@ -4001,7 +4036,9 @@ async function admLogs(pane) {
       if (sec) {
         const events = r.log.filter((a) => SEC.includes(a.action));
         setHtml(sec, events.length
-          ? events.map((a) => `<div class="row u11"><span><b>${esc(a.action)}</b> <span class="muted">${esc(a.details || '')}</span></span><span class="muted">${new Date(a.t).toLocaleString()}</span></div>`).join('<hr class="divider"/>')
+          ? `<table class="adm-tbl"><thead><tr><th>Time</th><th>Event</th><th>Details</th></tr></thead><tbody>
+            ${events.map((a) => `<tr><td class="muted u11">${new Date(a.t).toLocaleString()}</td><td><b>${esc(a.action)}</b></td><td class="u11">${esc(a.details || '')}</td></tr>`).join('')}
+            </tbody></table>`
           : '<div class="empty">No security events in the latest 200 entries</div>');
       }
     } catch (e) { const box = $('#wt-audit'); if (box) box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
