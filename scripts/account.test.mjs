@@ -268,3 +268,19 @@ test('forgot password falls back to the Main wallet when activeWalletId is missi
   const ok = await api.route(mockReq(), 'POST', '/api/auth/reset-password', { username: 'walletless', challengeId: f1.json.challengeId, words, newPassword: 'Fresh-Plough-88z', confirmPassword: 'Fresh-Plough-88z' });
   assert.equal(ok.status, 200, 'wl_main phrase is used when activeWalletId points nowhere');
 });
+
+test('login survives user records without a positions array (no 500 from publicUser)', async () => {
+  const e = makeEngine();
+  const api = new Api(e);
+  const u = { id: 'usr_old', username: 'oldfields', email: 'oldfields@example.com', role: 'user', balance: 5000, passwordSalt: 's', passwordHash: 'h' };
+  e.state.users[u.id] = u;   // no positions, no txs — a pre-hardening record
+  const login = await api.route(mockReq(), 'POST', '/api/auth/login', { email: 'oldfields@example.com', password: 'whatever' });
+  assert.equal(login.status, 401, 'wrong password still fails cleanly');
+  u.passwordHash = 'h'; // correct-hash path below via a known hash instead:
+  const { hashPassword } = require('../src/auth.js');
+  u.passwordSalt = 'salt1';
+  u.passwordHash = await hashPassword('Plough-Market-77x', 'salt1');
+  const ok = await api.route(mockReq(), 'POST', '/api/auth/login', { email: 'oldfields@example.com', password: 'Plough-Market-77x' });
+  assert.equal(ok.status, 200, 'login succeeds and publicUser does not throw');
+  assert.equal(ok.json.user.positions.length, 0);
+});
