@@ -130,6 +130,7 @@ async function api(path, method = 'GET', body) {
   return json;
   } catch (e) {
     if (e.name === 'AbortError') throw new Error('Connection timed out — check your internet and try again');
+    if (e instanceof TypeError) throw new Error('Cannot reach the server — check your internet connection and try again');
     throw e;
   } finally { clearTimeout(tmr); if (method !== 'GET') apiBusy = false; }
 }

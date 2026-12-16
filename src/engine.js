@@ -517,7 +517,17 @@ class Engine {
       // A session-level advisory lock is held on a dedicated connection for the
       // lifetime of the process; if it is already taken, refuse to start.
       this.lockClient = await this.db.connect();
-      const lock = await this.lockClient.query('SELECT pg_try_advisory_lock($1) AS ok', [SINGLETON_LOCK_ID]);
+      const tryLock = () => this.lockClient.query('SELECT pg_try_advisory_lock($1) AS ok', [SINGLETON_LOCK_ID]);
+      let lock = await tryLock();
+      if (!lock.rows[0].ok) {
+        // Rolling deploys overlap: the outgoing container still holds the lock
+        // while the new one boots. Retry briefly instead of dropping to the
+        // local state file (which would serve stale balances and break logins).
+        for (let i = 0; i < 15 && !lock.rows[0].ok; i++) {
+          await new Promise((r) => setTimeout(r, 1000));
+          lock = await tryLock();
+        }
+      }
       if (!lock.rows[0].ok) {
         this.lockClient.release();
         this.lockClient = null;
