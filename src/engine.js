@@ -1744,35 +1744,6 @@ class Engine {
     return { ok: true, payout };
   }
 
-  joinVault(user, vaultId, amountUgx) {
-    const s = this.state;
-    const v = s.vaults.find((x) => x.id === vaultId);
-    if (!v) return { error: 'Vault not found' };
-    const amount = round(Number(amountUgx) || 0, 2);
-    if (amount < 10_000) return { error: 'Minimum join is 10,000 UGX' };
-    if (user.balance < amount) return { error: 'Insufficient balance' };
-    user.balance = round(user.balance - amount, 2);
-    v.tvlUgx = round(v.tvlUgx + amount, 2);
-    v.members[user.id] = round((v.members[user.id] || 0) + amount, 2);
-    this.logTx(user, 'vault_join', -amount, `Joined ${v.name} vault`);
-    this.save();
-    return { ok: true };
-  }
-
-  leaveVault(user, vaultId) {
-    const s = this.state;
-    const v = s.vaults.find((x) => x.id === vaultId);
-    if (!v) return { error: 'Vault not found' };
-    const held = v.members[user.id] || 0;
-    if (held <= 0) return { error: 'Not a member of this vault' };
-    delete v.members[user.id];
-    v.tvlUgx = round(v.tvlUgx - held, 2);
-    user.balance = round(user.balance + held, 2);
-    this.logTx(user, 'vault_leave', held, `Left ${v.name} vault`);
-    this.save();
-    return { ok: true };
-  }
-
   dailyFlowUgx(user, kind) {
     const EAT_MS = 3 * 3_600_000;
     const dayStart = Math.floor((Date.now() + EAT_MS) / 86_400_000) * 86_400_000 - EAT_MS; // midnight EAT (UTC+3), not server-local

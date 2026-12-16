@@ -179,6 +179,10 @@ function showAuthStep(step) {
   $('#demo-error').textContent = '';
   const pu = $('#phrase-user-error');
   if (pu) pu.textContent = '';
+  const re = $('#reg-error');
+  if (re) re.textContent = '';
+  const fe = $('#forgot-error');
+  if (fe) fe.textContent = '';
   if (step === 'login') $('#auth-email').focus();
   if (step === 'register') { $('#auth-username').focus(); primeLocation(); }
 }
@@ -1200,7 +1204,7 @@ function chartSeries(m) {
   let cs = (m[def.candles] || []).slice();
   if (def.aggMs) cs = aggCandles(cs, def.aggMs);
   const fallback = cs.length < 2;
-  if (fallback) cs = (m.candles || []).slice();
+  if (fallback && (m.candles || []).length > cs.length) cs = (m.candles || []).slice();
   return { cs, def, tf, fallback };
 }
 
@@ -1282,7 +1286,11 @@ function drawMainChart() {
   const g = chartGeom(w, h, ind, showVol);
   const v = chartView(cs, g);
   const vc = cs.slice(v.first, v.last + 1);
-  if (!vc.length) return;
+  if (!vc.length) {
+    ctx.fillStyle = cMuted; ctx.font = `13px ${FONT}`; ctx.textAlign = 'center';
+    ctx.fillText('Loading chart…', w / 2, h / 2); ctx.textAlign = 'left';
+    return;
+  }
   const closesAll = cs.map((c) => c.c);
 
   /* price scale */
@@ -4044,17 +4052,6 @@ function applyStreamTick(d) {
 }
 
 /* ================= SHARED HELPERS ================= */
-
-function dayLabel(d) {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const day = new Date(d);
-  day.setHours(0, 0, 0, 0);
-  const diff = Math.round((today - day) / 86400000);
-  if (diff === 0) return 'Today';
-  if (diff === 1) return 'Yesterday';
-  return day.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
-}
 
 function txReceipt(t) {
   if (!t) return;
