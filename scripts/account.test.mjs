@@ -340,3 +340,38 @@ test('admin users/manage: suspend, unsuspend, signout, role — audit-logged, ad
   const onAdmin = await api.route(mockReq(auth), 'POST', '/api/admin/users/manage', { username: 'operator', action: 'suspend', reason: 'x' });
   assert.equal(onAdmin.status, 400, 'admin accounts cannot be managed here');
 });
+
+test('account lockouts survive an app restart (persisted to state)', () => {
+  const e = makeEngine();
+  const api1 = new Api(e);
+  const ip = api1.ip(mockReq());
+  for (let i = 0; i < 6; i++) api1.recordAuthFailure('bruteforce', ip);   // threshold is 5
+  assert.ok(api1.lockedUntil('bruteforce', ip) > Date.now(), 'locked in memory');
+  assert.ok(e.state.authLocks[api1.lockKey('bruteforce', ip)], 'lock persisted to state');
+
+  const api2 = new Api(e);   // simulates a fresh container after a redeploy
+  assert.ok(api2.lockedUntil('bruteforce', ip) > Date.now(), 'lockout survives restart');
+
+  api2.recordAuthSuccess('bruteforce', ip);
+  assert.equal(api2.lockedUntil('bruteforce', ip), 0, 'successful auth clears the lock');
+  assert.ok(!e.state.authLocks[api1.lockKey('bruteforce', ip)], 'persisted lock removed');
+});
+
+test('admin tokens are bound to device and IP; a changed environment revokes them', () => {
+  const e = makeEngine();
+  const api = new Api(e);
+  const admin = { id: 'adm_b', username: 'boundop', role: 'admin', balance: 0, positions: [], txs: [], createdAt: Date.now() };
+  e.state.users[admin.id] = admin;
+  const tok = api.issueToken(admin, mockReq({ 'user-agent': 'OperatorChrome/1.0' }));
+  const auth = { authorization: `Bearer ${tok}` };
+
+  assert.equal(api.userFromToken(mockReq({ ...auth, 'user-agent': 'OperatorChrome/1.0' })), admin, 'same device + IP works');
+
+  const stolen = api.userFromToken(mockReq({ ...auth, 'user-agent': 'AttackerBot/9.9' }));
+  assert.equal(stolen, null, 'different device revokes the token');
+
+  const again = api.userFromToken(mockReq({ ...auth, 'user-agent': 'OperatorChrome/1.0' }));
+  assert.equal(again, null, 'the token no longer works for anyone');
+
+  assert.ok((e.state.auditLog || []).some((a) => a.action === 'admin_session_env_changed' && a.actor === 'boundop'), 'revocation is audit-logged');
+});

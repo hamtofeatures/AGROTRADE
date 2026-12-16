@@ -75,6 +75,11 @@ class Api {
     for (const [k, e] of this.rate) if (t > e.resetAt) this.rate.delete(k);
     for (const [k, l] of this.locks) if (t > l.lockedUntil && l.fails < LOCKOUT_THRESHOLD) this.locks.delete(k);
     const s = this.s();
+    if (s.authLocks) {
+      for (const k of Object.keys(s.authLocks)) {
+        if (!s.authLocks[k] || t > (s.authLocks[k].lockedUntil || 0)) delete s.authLocks[k];
+      }
+    }
     let dropped = 0;
     for (const [k, v] of Object.entries(s.tokens || {})) {
       if (!v || !v.userId || (v.expiresAt && t > v.expiresAt)) { delete s.tokens[k]; dropped++; }
@@ -101,7 +106,25 @@ class Api {
     }
     // The token holds a reference, never a copy: the live user record is
     // resolved from users on every request so balances can never go stale.
-    return s.users[rec.userId] || null;
+    const user = s.users[rec.userId] || null;
+    // Admin tokens are bound to the device AND address they were issued for:
+    // if either changes mid-session the token is revoked immediately and the
+    // admin must re-authenticate (phrase + TOTP).
+    if (user && user.role === 'admin') {
+      const sess = (s.sessions || {})[hashToken(token)];
+      const ua = String(req.headers['user-agent'] || '').slice(0, 120);
+      const ip = String(this.ip(req)).slice(0, 60);
+      if (sess && (sess.ua !== ua || sess.ip !== ip)) {
+        delete s.tokens[hashToken(token)];
+        delete s.sessions[hashToken(token)];
+        try {
+          this.engine.audit('admin_session_env_changed', user.username, sess.ip !== ip ? 'IP changed — token revoked' : 'device changed — token revoked');
+          this.engine.save();
+        } catch (_) { /* revocation itself must not fail the request */ }
+        return null;
+      }
+    }
+    return user;
   }
 
   // Only trust X-Forwarded-For when TRUST_PROXY=1 (i.e. we sit behind our own
@@ -125,7 +148,10 @@ class Api {
   }
 
   lockedUntil(handle, ip) {
-    const l = this.locks.get(this.lockKey(handle, ip));
+    const key = this.lockKey(handle, ip);
+    // In-memory first; fall back to the persisted copy so a redeploy or crash
+    // cannot wipe an attacker's lockout (or a victim's protection).
+    const l = this.locks.get(key) || (this.s().authLocks || {})[key];
     if (!l) return 0;
     return l.lockedUntil > Date.now() ? l.lockedUntil : 0;
   }
@@ -139,12 +165,24 @@ class Api {
       try {
         this.engine.audit('login_locked', String(handle || '').slice(0, 64), `${ip} (${l.fails} failures, ${Math.round((l.lockedUntil - Date.now()) / 60_000)} min)`);
       } catch (_) { /* audit must never block the auth path */ }
+      try {
+        const s = this.s();
+        s.authLocks = s.authLocks || {};
+        s.authLocks[key] = { fails: l.fails, lockedUntil: l.lockedUntil };
+        this.engine.save();
+      } catch (_) { /* persistence is best-effort; the in-memory lock still applies */ }
     }
     this.locks.set(key, l);
   }
 
   recordAuthSuccess(handle, ip) {
-    this.locks.delete(this.lockKey(handle, ip));
+    const key = this.lockKey(handle, ip);
+    this.locks.delete(key);
+    const s = this.s();
+    if (s.authLocks && s.authLocks[key]) {
+      delete s.authLocks[key];
+      try { this.engine.save(); } catch (_) { /* best-effort */ }
+    }
   }
 
   rateLimit(key, max, windowMs) {
