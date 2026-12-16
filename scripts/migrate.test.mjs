@@ -31,7 +31,8 @@ if (URL_) {
   MIGRATE_URL = new URL(URL_); MIGRATE_URL.pathname = `/${name}`; MIGRATE_URL = MIGRATE_URL.toString();
 }
 
-const { migrateStateToPostgres } = require('../scripts/migrate-state-to-postgres.mjs');
+// Dynamic import: require() of an ESM module throws ERR_REQUIRE_ESM on Node 18.
+const { migrateStateToPostgres } = await import('../scripts/migrate-state-to-postgres.mjs');
 
 const tmpFile = (state) => {
   const p = join(mkdtempSync(join(tmpdir(), 'agro-mig-')), 'state.json');
