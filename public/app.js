@@ -2806,10 +2806,6 @@ function viewWallet(el, isUpdate) {
   }
   const depCur = cur();
   document.querySelectorAll('.dep-cur, .wd-cur').forEach((x) => { x.textContent = depCur; });
-  const depHint = $('#dep-hint'), depAmt = $('#dep-amount');
-  if (depHint && depAmt) depHint.textContent = depAmt.value ? `\u2248 ${fmt(toUgx(Number(depAmt.value)))} UGX` : '';
-  const wdHint = $('#wd-hint'), wdAmt = $('#wd-amount');
-  if (wdHint && wdAmt) wdHint.textContent = wdAmt.value ? `\u2248 ${fmt(toUgx(Number(wdAmt.value)))} UGX` : '';
 }
 
 

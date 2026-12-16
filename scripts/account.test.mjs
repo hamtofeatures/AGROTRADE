@@ -326,6 +326,10 @@ test('admin users/manage: suspend, unsuspend, signout, role — audit-logged, ad
   const sessionsAfter = Object.keys(e.state.sessions || {}).filter((k) => e.state.sessions[k].userId === 'usr_t').length;
   assert.equal(sessionsAfter, 0, 'all target sessions revoked');
   assert.ok(sessionsBefore >= 2);
+  assert.ok(
+    (e.state.auditLog || []).some((a) => a.action === 'user_sessions_revoked' && /\(\d+ session\(s\)\)/.test(String(a.details))),
+    'audit records a numeric session count, not [object Object]'
+  );
 
   const role = await api.route(mockReq(auth), 'POST', '/api/admin/users/manage', { username: 'tradeguy', action: 'role', role: 'support', reason: 'kyc helper' });
   assert.equal(role.status, 200);
