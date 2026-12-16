@@ -1323,7 +1323,7 @@ class Api {
           this.engine.notifyUser(target, 'AGROTRADE: your account suspension has been lifted. Welcome back.');
         } else if (action === 'signout') {
           const n = this.engine.signOutAllSessions(target.id, null);
-          this.engine.audit('user_sessions_revoked', admin.username, `@${target.username} (${n} session(s))${reason ? ` — ${reason}` : ''}`);
+          this.engine.audit('user_sessions_revoked', admin.username, `@${target.username} (${n?.removed ?? 0} session(s))${reason ? ` — ${reason}` : ''}`);
         } else if (action === 'role') {
           const role = String(body.role || '');
           if (!['user', 'support'].includes(role)) return this.bad('Role must be user or support (admin roles are managed in code)');
