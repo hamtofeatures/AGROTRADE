@@ -161,7 +161,22 @@ function marketTickPayload() {
   };
 }
 
+// Per-IP cap on open SSE streams: blocks file-descriptor exhaustion from a
+// single address hammering /api/stream. When the cap is hit the OLDEST stream
+// for that IP is closed, so a fresh page always wins over abandoned tabs.
+const SSE_PER_IP = Math.min(20, Math.max(2, Number(process.env.AGRO_SSE_PER_IP) || 6));
+const sseByIp = new Map();
+
 function handleStream(req, res) {
+  const ip = api.ip(req);
+  let set = sseByIp.get(ip);
+  if (!set) { set = new Set(); sseByIp.set(ip, set); }
+  while (set.size >= SSE_PER_IP) {
+    const oldest = set.values().next().value;
+    set.delete(oldest);
+    try { oldest.end(); } catch (_) { /* already gone */ }
+  }
+  set.add(res);
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-store',
@@ -182,6 +197,8 @@ function handleStream(req, res) {
   req.on('close', () => {
     clearInterval(tick);
     clearInterval(beat);
+    set.delete(res);
+    if (!set.size) sseByIp.delete(ip);
   });
 }
 
