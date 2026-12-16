@@ -357,7 +357,7 @@ test('account lockouts survive an app restart (persisted to state)', () => {
   assert.ok(!e.state.authLocks[api1.lockKey('bruteforce', ip)], 'persisted lock removed');
 });
 
-test('admin tokens are bound to device and IP; a changed environment revokes them', () => {
+test('admin tokens are bound to device; IP changes do NOT log the admin out', () => {
   const e = makeEngine();
   const api = new Api(e);
   const admin = { id: 'adm_b', username: 'boundop', role: 'admin', balance: 0, positions: [], txs: [], createdAt: Date.now() };
@@ -366,6 +366,9 @@ test('admin tokens are bound to device and IP; a changed environment revokes the
   const auth = { authorization: `Bearer ${tok}` };
 
   assert.equal(api.userFromToken(mockReq({ ...auth, 'user-agent': 'OperatorChrome/1.0' })), admin, 'same device + IP works');
+
+  const rotated = api.userFromToken(mockReq({ ...auth, 'user-agent': 'OperatorChrome/1.0', 'x-forwarded-for': '41.210.140.9, 10.1.2.3' }));
+  assert.equal(rotated, admin, 'a rotating IP must not revoke the token');
 
   const stolen = api.userFromToken(mockReq({ ...auth, 'user-agent': 'AttackerBot/9.9' }));
   assert.equal(stolen, null, 'different device revokes the token');

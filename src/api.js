@@ -107,18 +107,19 @@ class Api {
     // The token holds a reference, never a copy: the live user record is
     // resolved from users on every request so balances can never go stale.
     const user = s.users[rec.userId] || null;
-    // Admin tokens are bound to the device AND address they were issued for:
-    // if either changes mid-session the token is revoked immediately and the
-    // admin must re-authenticate (phrase + TOTP).
+    // Admin tokens are bound to the DEVICE they were issued for: if the
+    // user-agent changes mid-session the token is revoked immediately and the
+    // admin must re-authenticate (phrase + TOTP). The IP is deliberately NOT
+    // compared: carrier and proxy IPs rotate between requests, which used to
+    // log the admin out on every refresh.
     if (user && user.role === 'admin') {
       const sess = (s.sessions || {})[hashToken(token)];
       const ua = String(req.headers['user-agent'] || '').slice(0, 120);
-      const ip = String(this.ip(req)).slice(0, 60);
-      if (sess && (sess.ua !== ua || sess.ip !== ip)) {
+      if (sess && sess.ua !== ua) {
         delete s.tokens[hashToken(token)];
         delete s.sessions[hashToken(token)];
         try {
-          this.engine.audit('admin_session_env_changed', user.username, sess.ip !== ip ? 'IP changed — token revoked' : 'device changed — token revoked');
+          this.engine.audit('admin_session_env_changed', user.username, 'device changed — token revoked');
           this.engine.save();
         } catch (_) { /* revocation itself must not fail the request */ }
         return null;
