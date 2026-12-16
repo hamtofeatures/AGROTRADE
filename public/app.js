@@ -187,10 +187,11 @@ async function register(override = false, silentCountry = null) {
   const username = $('#auth-username').value.trim();
   const email = $('#reg-email').value.trim();
   const password = $('#reg-password').value;
-  $('#auth-error').textContent = '';
-  if (!email || !password) { $('#auth-error').textContent = 'Enter your email and a password (min 8 characters)'; return; }
+  const regErr = $('#reg-error');
+  if (regErr) regErr.textContent = '';
+  if (!email || !password) { if (regErr) regErr.textContent = 'Enter your email and a password (min 8 characters)'; return; }
   if (!$('#terms-accepted').checked) {
-    $('#auth-error').textContent = 'Please accept the Terms & Conditions to continue';
+    if (regErr) regErr.textContent = 'Please accept the Terms & Conditions to continue';
     return;
   }
   primeLocation();
@@ -220,8 +221,8 @@ async function register(override = false, silentCountry = null) {
   } catch (e) {
     if (e.json?.detectedCode && !silentCountry) {
       await register(true, e.json.detectedCode);
-    } else {
-      $('#auth-error').textContent = e.message;
+    } else if (regErr) {
+      regErr.textContent = e.message;
     }
   } finally { busyBtn($('#btn-register'), false); }
 }
@@ -4077,14 +4078,15 @@ $('#btn-phrase-user-next').onclick = phraseLoginStart;
 $('#phrase-username').addEventListener('keydown', (e) => { if (e.key === 'Enter') phraseLoginStart(); });
 $('#auth-password').addEventListener('keydown', (e) => { if (e.key === 'Enter') emailLogin(); });
 $('#btn-forgot').onclick = () => {
+  const ferr = $('#forgot-error');
+  if (ferr) ferr.textContent = '';
   $('#forgot-step-username').classList.remove('hidden');
   $('#forgot-step-words').classList.add('hidden');
   $('#forgot-step-done').classList.add('hidden');
-  $('#forgot-username').value = '';
   const fu = $('#forgot-username');
-  if (fu) fu.value = $('#auth-email').value.includes('@') ? '' : $('#auth-email').value.trim();
+  fu.value = $('#auth-email').value.includes('@') ? '' : $('#auth-email').value.trim();
   showAuthStep('forgot');
-  if (fu) fu.focus();
+  fu.focus();
 };
 $('#btn-forgot-back-login').onclick = () => showAuthStep('login');
 $('#btn-forgot-start').onclick = forgotPasswordStart;
@@ -4094,7 +4096,7 @@ $('#btn-forgot-tologin').onclick = () => showAuthStep('login');
 $('#btn-demo').onclick = enterDemo;
 $('#demo-pass').addEventListener('keydown', (e) => { if (e.key === 'Enter') enterDemo(); });
 $('#demo-exit').onclick = (e) => { e.preventDefault(); logout(); };
-$('#btn-register').onclick = register;
+$('#btn-register').onclick = () => register();
 $('#btn-verify').onclick = verifyLogin;
 $('#btn-challenge-back').onclick = () => showAuthStep('phrase-user');
 $('#btn-choice-real').onclick = () => showAuthStep('login');
