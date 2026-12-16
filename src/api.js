@@ -136,6 +136,9 @@ class Api {
     l.fails++;
     if (l.fails >= LOCKOUT_THRESHOLD) {
       l.lockedUntil = Date.now() + Math.min(LOCKOUT_MAX_MS, LOCKOUT_BASE_MS * 2 ** (l.fails - LOCKOUT_THRESHOLD));
+      try {
+        this.engine.audit('login_locked', String(handle || '').slice(0, 64), `${ip} (${l.fails} failures, ${Math.round((l.lockedUntil - Date.now()) / 60_000)} min)`);
+      } catch (_) { /* audit must never block the auth path */ }
     }
     this.locks.set(key, l);
   }
@@ -485,6 +488,7 @@ class Api {
         return this.bad(`Too many failed logins for this account — try again in ${Math.ceil(lockMs / 60_000)} minute(s)`, 429);
       }
       const user = Object.values(s.users).find((u) => !u.demo && (byEmail ? u.email === handle : u.username === handle));
+      if (user && user.suspended) return this.bad('Account suspended — contact support', 403);
       if (!user || !user.passwordHash || !(await verifyPassword(String(body.password || ''), user.passwordSalt, user.passwordHash))) {
         this.recordAuthFailure(handle, this.ip(req));
         return this.bad('Wrong email or password', 401);
@@ -508,6 +512,7 @@ class Api {
         this.recordAuthFailure(username, this.ip(req));
         return this.bad('Incorrect words — check your phrase and try again', 401);
       }
+      if (r.user.suspended) return this.bad('Account suspended — contact support', 403);
       const totpErr = this.checkAdminTotp(r.user, body.totp);
       if (totpErr) return this.bad(totpErr, 401);
       this.recordAuthSuccess(username, this.ip(req));
@@ -552,6 +557,11 @@ class Api {
         || (seg[1] === 'vaults' && (seg[3] === 'join' || seg[3] === 'leave'))
         || (seg[1] === 'intents' && seg[3] === 'cancel');
       if (tradePath) return this.bad('The admin account is oversight-only: trading and money movement are disabled. Use a personal account to trade.', 403);
+    }
+
+    // Suspended accounts keep read access but can move nothing.
+    if (me && me.suspended && method !== 'GET' && !path.startsWith('/api/admin')) {
+      return this.bad('Account suspended — contact support', 403);
     }
 
     // ----- markets (public) -----
@@ -1099,6 +1109,9 @@ class Api {
           paidTodayUgx: paidToday,
           totpRequired: !!this.adminTotpSecret(),
           adminCount: this.engine.adminCount(),
+          auditSinkConfigured: !!(String(process.env.AGRO_AUDIT_WEBHOOK || '').trim() || String(process.env.AGRO_AUDIT_FILE || '').trim()),
+          adminIpsConfigured: !!String(process.env.AGRO_ADMIN_IPS || '').trim(),
+          adminAlerts: (s.notifications || []).filter((n) => !n.userId).slice(-20).reverse(),
           treasury: s.treasury,
           autopay: this.engine.autoPayStatus(),
           bots: { ...s.bots, capitalUgx: this.engine.houseEquityUgx() },
@@ -1155,6 +1168,133 @@ class Api {
         });
       }
 
+      // ----- Command Centre: dashboard KPIs, activity feed and quick-action queues -----
+      if (method === 'GET' && path === '/api/admin/stats') {
+        const users = Object.values(s.users);
+        const real = users.filter((u) => !u.demo);
+        const eatDayStart = Math.floor((Date.now() + 3 * 3600_000) / 86_400_000) * 86_400_000 - 3 * 3600_000;
+        let vol24 = 0, volAll = 0, trades24 = 0, tradesAll = 0;
+        const hourly = Array(8).fill(0);   // last 8 hourly volume buckets for the sparkline
+        const HOUR = 3600_000;
+        const recent = [];
+        for (const u of users) {
+          for (const t of (u.txs || [])) {
+            const isTrade = t.type === 'trade_open' || t.type === 'trade_close' || t.type === 'shock_close';
+            const v = isTrade ? Math.abs(Number(t.amount) || 0) : 0;
+            volAll += v; tradesAll += isTrade ? 1 : 0;
+            if (t.t >= eatDayStart) { vol24 += v; trades24 += isTrade ? 1 : 0; }
+            const bucket = Math.min(7, Math.max(0, Math.floor((Date.now() - t.t) / HOUR)));
+            hourly[7 - bucket] += v;
+            if (isTrade) recent.push({ kind: 'trade', text: `@${u.username} ${t.type === 'trade_open' ? 'opened' : 'closed'} a position (${t.note || ''})`.slice(0, 120), t: t.t });
+          }
+          if (u.createdAt) recent.push({ kind: 'register', text: `@${u.username} created an account`, t: u.createdAt });
+        }
+        for (const k of real.filter((u) => u.kycStatus === 'pending' && u.kyc && u.kyc.submittedAt)) {
+          recent.push({ kind: 'kyc', text: `@${k.username} submitted ID verification`, t: k.kyc.submittedAt });
+        }
+        for (const w of (s.withdrawals || []).slice(-20)) {
+          recent.push({ kind: 'withdrawal', text: `@${w.username || 'user'} withdrawal ${w.status} (${Math.round(w.amount || 0).toLocaleString('en-UG')} UGX)`, t: w.updatedAt || w.createdAt || w.t || 0 });
+        }
+        recent.sort((a, b) => b.t - a.t);
+        const lpUgx = round(Object.values(s.markets).reduce((a, m) => a + (m.lp.accruedUgx || 0), 0), 0);
+        const treasuryUgx = round((s.treasury && s.treasury.feesUgx) || 0, 0);
+        const pairs = Object.values(s.markets).map((m) => {
+          const price = this.engine.midUgx(m);
+          return {
+            id: m.id,
+            priceUgx: round(price, 2),
+            change24h: m.dayOpenUgx ? round(((price - m.dayOpenUgx) / m.dayOpenUgx) * 100, 2) : 0,
+            volume24h: round(m.volumeUgx24h || 0, 0),
+            sparkline: (m.sparkline || []).slice(-24),
+          };
+        }).sort((a, b) => b.volume24h - a.volume24h);
+        const active24h = real.filter((u) => (u.lastActiveAt || 0) >= eatDayStart || Object.values(s.sessions || {}).some((x) => x.userId === u.id && x.expiresAt > Date.now())).length;
+        return this.ok({
+          kpis: {
+            users: real.length,
+            trades24h: trades24,
+            tradesAll: tradesAll,
+            volume24hUgx: round(vol24, 0),
+            volumeAllUgx: round(volAll, 0),
+            revenueUgx: round(treasuryUgx + lpUgx, 0),
+            treasuryUgx,
+            lpUgx,
+          },
+          volumeSpark: hourly.map((v) => round(v, 0)),
+          userStats: { active: active24h, inactive: real.length - active24h, suspended: real.filter((u) => u.suspended).length, demo: users.length - real.length },
+          queues: {
+            pendingWithdrawals: (s.withdrawals || []).filter((w) => w.status === 'pending').length,
+            pendingDeposits: (s.deposits || []).filter((d) => d.status === 'pending').length,
+            pendingKyc: real.filter((u) => u.kycStatus === 'pending').length,
+            openSupport: (s.support || []).filter((t) => t.status !== 'closed').length,
+            paused: !!s.paused,
+          },
+          pairs,
+          recent: recent.slice(0, 15),
+          auditHead: s.auditHead || null,
+        });
+      }
+
+      // ----- Command Centre: reports (fees, volume, money flows by status) -----
+      if (method === 'GET' && path === '/api/admin/reports') {
+        const byStatus = (rows) => {
+          const out = {};
+          for (const r of rows) {
+            const st = r.status || 'unknown';
+            out[st] = out[st] || { count: 0, amountUgx: 0 };
+            out[st].count++; out[st].amountUgx = round(out[st].amountUgx + (Number(r.amount) || 0), 0);
+          }
+          return out;
+        };
+        return this.ok({
+          fees: {
+            treasuryUgx: round((s.treasury && s.treasury.feesUgx) || 0, 0),
+            lpUgx: round(Object.values(s.markets).reduce((a, m) => a + (m.lp.accruedUgx || 0), 0), 0),
+          },
+          balances: {
+            userBalancesUgx: round(Object.values(s.users).filter((u) => !u.demo).reduce((a, u) => a + (u.balance || 0), 0), 0),
+            lpTvlUgx: round(Object.values(s.markets).reduce((a, m) => a + (m.lp.totalUgx || 0), 0), 0),
+            vaultTvlUgx: round((s.vaults || []).reduce((a, v) => a + (v.tvlUgx || 0), 0), 0),
+            treasuryUgx: round((s.treasury && s.treasury.balanceUgx) || 0, 0),
+          },
+          deposits: byStatus(s.deposits || []),
+          withdrawals: byStatus(s.withdrawals || []),
+          markets: Object.values(s.markets).map((m) => ({ id: m.id, volume24hUgx: round(m.volumeUgx24h || 0, 0), lpAccruedUgx: round(m.lp.accruedUgx || 0, 0) })),
+        });
+      }
+
+      // ----- Command Centre: user management (suspend, unsuspend, role, sign-out) -----
+      if (method === 'POST' && path === '/api/admin/users/manage') {
+        const totpErr = this.checkAdminTotp(admin, body.totp);
+        if (totpErr) return this.bad(totpErr, 401);
+        const username = String(body.username || '').trim().toLowerCase();
+        const target = Object.values(s.users).find((u) => u.username === username);
+        if (!target) return this.bad('User not found');
+        if (target.role === 'admin') return this.bad('Admin accounts cannot be managed here');
+        const action = String(body.action || '');
+        const reason = String(body.reason || '').slice(0, 200);
+        if (action === 'suspend') {
+          target.suspended = true;
+          this.engine.signOutAllSessions(target.id, null);
+          this.engine.audit('user_suspended', admin.username, `@${target.username}${reason ? ` — ${reason}` : ''}`);
+          this.engine.notifyUser(target, 'AGROTRADE: your account has been suspended. Contact support for details.');
+        } else if (action === 'unsuspend') {
+          target.suspended = false;
+          this.engine.audit('user_unsuspended', admin.username, `@${target.username}${reason ? ` — ${reason}` : ''}`);
+          this.engine.notifyUser(target, 'AGROTRADE: your account suspension has been lifted. Welcome back.');
+        } else if (action === 'signout') {
+          const n = this.engine.signOutAllSessions(target.id, null);
+          this.engine.audit('user_sessions_revoked', admin.username, `@${target.username} (${n} session(s))${reason ? ` — ${reason}` : ''}`);
+        } else if (action === 'role') {
+          const role = String(body.role || '');
+          if (!['user', 'support'].includes(role)) return this.bad('Role must be user or support (admin roles are managed in code)');
+          target.role = role;
+          this.engine.audit('user_role_changed', admin.username, `@${target.username} -> ${role}${reason ? ` — ${reason}` : ''}`);
+        } else return this.bad('Unknown action');
+        this.engine.save();
+        return this.ok({ ok: true });
+      }
+
       // ----- oversight: full user directory with search -----
       if (method === 'GET' && path === '/api/admin/users') {
         const q = String(req.url.searchParams.get('q') || '').trim().toLowerCase();
@@ -1204,6 +1344,8 @@ class Api {
             locStatus: u.locStatus || 'unknown',
             kycStatus: u.kyc ? u.kyc.status : 'none',
             kycFullName: u.kyc && u.kyc.fullName ? u.kyc.fullName : null,
+            suspended: !!u.suspended,
+            role: u.role || 'user',
             createdAt: u.createdAt || null,
             lastActiveAt: (u.txs && u.txs[0] && u.txs[0].t) || u.createdAt || null,
           },
