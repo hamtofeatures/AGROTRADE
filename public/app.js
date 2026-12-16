@@ -403,7 +403,9 @@ async function refreshMarkets() {
 }
 
 function renderViewIfDynamic() {
-  if (['trade', 'earn', 'wallet', 'account', 'settings', 'admin'].includes(S.tab)) renderTab(S.tab, true);
+  // 'admin' is deliberately excluded: the Command Centre refreshes itself on
+  // its own quiet timer and must never rebuild on every 2s market tick.
+  if (['trade', 'earn', 'wallet', 'account', 'settings'].includes(S.tab)) renderTab(S.tab, true);
 }
 
 /* ================= TABS ================= */
@@ -3542,7 +3544,8 @@ function viewAdmin(el, isUpdate) {
           <div class="adm-topbar">
             <input id="adm-search" placeholder="Search users, trades, or pairs..." autocomplete="off" />
             <span class="adm-status"><i class="adm-dot"></i> Online</span>
-            <button class="adm-bell" id="adm-bell" aria-label="Notifications">${ic('bell', 15)}<span class="adm-badge" id="adm-badge"></span></button>
+            <span class="muted u11" id="adm-updated"></span>
+            <button class="adm-bell" id="adm-bell" aria-label="Notifications">${ic('bell', 15)}<span class="adm-badge hidden" id="adm-badge"></span></button>
           </div>
           <div id="adm-pane"></div>
         </div>
@@ -3567,6 +3570,20 @@ function viewAdmin(el, isUpdate) {
   if (!pane) return;
   const render = { overview: admDashboard, markets: admMarkets, users: admUsers, positions: admPositions, money: admMoney, kyc: admKyc, reports: admReports, activity: admActivity, logs: admLogs, controls: admControls }[S.adminPane] || admDashboard;
   render(pane);
+  const stamp = $('#adm-updated');
+  if (stamp) stamp.textContent = `Updated ${new Date().toLocaleTimeString()}`;
+}
+
+// Build-once skeleton: each admin pane writes its DOM only the first time it
+// opens (or when a different pane takes over the container). Background
+// refreshes then patch only the data containers, so nothing blinks, scroll
+// position survives, and open text inputs are never wiped.
+function admSkel(pane, name, html) {
+  if (pane.dataset.pane === name && pane.dataset.built) return false;
+  pane.dataset.pane = name;
+  pane.dataset.built = '1';
+  pane.innerHTML = html;
+  return true;
 }
 
 function ccKpi(label, value, sub, sparkline) {
@@ -3580,7 +3597,7 @@ function admHealthRow(h) {
 }
 
 async function admDashboard(pane) {
-  pane.innerHTML = `
+  admSkel(pane, 'dashboard', `
     <div class="cc-kpis" id="cc-kpis"><p class="muted">Loading&hellip;</p></div>
     <div class="card"><h3>${ic('bolt')} Operational queue</h3><div id="cc-queue" class="cc-queue"></div></div>
     <div class="cc-cols">
@@ -3588,7 +3605,7 @@ async function admDashboard(pane) {
       <div class="card"><h3>${ic('user')} User statistics</h3><div id="cc-userstats"></div></div>
     </div>
     <div class="card"><h3>${ic('clock')} Recent activity</h3><div id="cc-recent"></div></div>
-    <div class="card"><h3>${ic('alert')} Needs your attention</h3><div id="adm-health"></div></div>`;
+    <div class="card"><h3>${ic('alert')} Needs your attention</h3><div id="adm-health"></div></div>`);
   try {
     const [s, w] = await Promise.all([api('admin/stats'), api('admin/watchtower').catch(() => null)]);
     if (w) { S.moneyFlags = w.moneyFlags || S.moneyFlags; S.paused = !!w.paused; }
@@ -3647,7 +3664,7 @@ async function admDashboard(pane) {
 }
 
 async function admMarkets(pane) {
-  pane.innerHTML = `
+  admSkel(pane, 'markets', `
     <div class="card"><h3>Markets &mdash; live view</h3>
       <div class="row u12"><span>Market status</span><button id="btn-pause" class="btn small ghost">&hellip;</button></div>
       <div class="row u12"><span>Trading hours &mdash; Mon 00:00 &rarr; Sat 00:00 EAT</span><button id="btn-hours" class="btn small ghost">&hellip;</button></div>
@@ -3656,7 +3673,7 @@ async function admMarkets(pane) {
       <div class="row u12"><span>Automatic updates</span><button id="btn-feed-toggle" class="btn small ghost">&hellip;</button></div>
       <div class="row u12"><span>Poll interval (ms, min 2000)</span><span><input id="feed-poll" type="number" min="2000" step="500" class="u63" /><button id="btn-feed-poll" class="btn small primary">Set</button></span></div>
     </div>
-    <div class="card"><h3>Reference prices &mdash; oracle (UGX)</h3><p class="sub">The house may drift max &plusmn;40% around these operator-set reference prices (tunable via AGRO_REFERENCE_BAND_PCT).</p><div id="seed-list"></div><button id="btn-seed" class="btn primary">Apply reference prices</button></div>`;
+    <div class="card"><h3>Reference prices &mdash; oracle (UGX)</h3><p class="sub">The house may drift max &plusmn;40% around these operator-set reference prices (tunable via AGRO_REFERENCE_BAND_PCT).</p><div id="seed-list"></div><button id="btn-seed" class="btn primary">Apply reference prices</button></div>`);
   try {
     const w = await api('admin/watchtower');
     S.feedState = w.priceFeed; S.paused = !!w.paused;
@@ -3731,12 +3748,12 @@ async function admMarkets(pane) {
 }
 
 async function admUsers(pane) {
-  pane.innerHTML = `
+  admSkel(pane, 'users', `
     <div class="card"><h3>People on the platform</h3>
       <p class="sub">Every account with balance, open exposure, KYC and location-check status. Tap a row to open the user's full file: positions with live PnL, ledger, deposits and withdrawals — plus suspend, role and sign-out controls.</p>
       <input id="adm-user-q" placeholder="Search username or email" autocomplete="off" />
       <div id="adm-users" class="u12"></div>
-    </div>`;
+    </div>`);
   let timer = null;
   const load = async () => {
     const qEl = $('#adm-user-q');
@@ -3765,9 +3782,9 @@ async function admUsers(pane) {
 }
 
 async function admKyc(pane) {
-  pane.innerHTML = `<div class="card"><h3>${ic('shield')} ID verifications (KYC)</h3>
+  admSkel(pane, 'kyc', `<div class="card"><h3>${ic('shield')} ID verifications (KYC)</h3>
     <p class="sub">Approving KYC unlocks higher daily deposit and withdrawal limits for the user. Rejections need a note and are audit-logged.</p>
-    <div id="admin-kyc"><p class="muted">Loading&hellip;</p></div></div>`;
+    <div id="admin-kyc"><p class="muted">Loading&hellip;</p></div></div>`);
   try {
     const r = await api('admin/kyc');
     const el2 = $('#admin-kyc');
@@ -3847,13 +3864,13 @@ async function admManageUser(action, username, currentRole) {
 }
 
 async function admPositions(pane) {
-  pane.innerHTML = `
+  admSkel(pane, 'positions', `
     <div class="card"><h3>Open positions &mdash; every trader vs the house</h3>
       <p class="sub">Sorted with the biggest user losses first (those are the house's gains). PnL is live at the current house price.</p>
       <div id="adm-pos"></div></div>
     <div class="card"><h3>Crowd per market &mdash; where users are exposed</h3>
       <p class="sub">The house prices move against the crowd: when one side gets crowded, the published rules (range walk and one-directional adjustments) work in the house's favour.</p>
-      <div id="adm-bymarket"></div></div>`;
+      <div id="adm-bymarket"></div></div>`);
   try {
     const r = await api('admin/positions');
     const pos = $('#adm-pos');
@@ -3870,11 +3887,11 @@ async function admPositions(pane) {
 }
 
 async function admMoney(pane) {
-  pane.innerHTML = `
+  admSkel(pane, 'money', `
     <div class="card"><h3>AGROTRADE wallet</h3><div id="admin-wallet"><p class="muted">Loading&hellip;</p></div></div>
     <div class="card"><h3>&#8383; Crypto deposit wallets</h3><p class="sub">Receiving addresses for BNB Chain (BEP20), X Layer and Solana are pinned by environment variables - users send USDT here and submit the TxID; you verify and approve each deposit below.</p><div id="admin-wallets"></div><button id="btn-save-wallets" class="btn primary u12">Save addresses</button><div id="autopay-status" class="muted u44"></div></div>
     <div class="card"><h3>Pending deposits</h3><div id="admin-deposits"></div></div>
-    <div class="card"><h3>Pending withdrawals</h3><div id="admin-withdrawals"></div></div>`;
+    <div class="card"><h3>Pending withdrawals</h3><div id="admin-withdrawals"></div></div>`);
   try {
     const r = await api('admin/watchtower');
     S.moneyFlags = r.moneyFlags || S.moneyFlags; S.autopay = r.autopay;
@@ -3939,10 +3956,10 @@ async function admMoney(pane) {
 }
 
 async function admActivity(pane) {
-  pane.innerHTML = `
+  admSkel(pane, 'activity', `
     <div class="card"><h3>${ic('bell')} Admin alerts &amp; notifications</h3>
       <p class="sub">Centralized alerts: large withdrawals, failed logins, FX pauses and support escalations. Every protected action is also in System logs.</p>
-      <div id="wt-notifs"><p class="muted">Loading&hellip;</p></div></div>`;
+      <div id="wt-notifs"><p class="muted">Loading&hellip;</p></div></div>`);
   try {
     const w = await api('admin/watchtower');
     const n = $('#wt-notifs');
@@ -3953,7 +3970,7 @@ async function admActivity(pane) {
 }
 
 async function admLogs(pane) {
-  pane.innerHTML = `
+  admSkel(pane, 'logs', `
     <div class="card"><h3>${ic('layers')} Audit log &mdash; every protected action</h3>
       <p class="sub">Hash-chained: every entry commits to the one before it. The off-box mirror (platform log / AGRO_AUDIT_FILE / webhook) proves tampering - verify with scripts/verify-audit.mjs.</p>
       <div id="cc-chain" class="muted u11"></div>
@@ -3961,7 +3978,7 @@ async function admLogs(pane) {
       <div id="wt-audit"><p class="muted">Loading&hellip;</p></div></div>
     <div class="card"><h3>Security events</h3>
       <p class="sub">Failed logins, lockouts and password resets, straight from the audit chain.</p>
-      <div id="cc-sec"><p class="muted">Loading&hellip;</p></div></div>`;
+      <div id="cc-sec"><p class="muted">Loading&hellip;</p></div></div>`);
   let timer = null;
   const SEC = ['login_locked', 'password_reset_via_phrase', 'user_suspended', 'user_unsuspended', 'user_sessions_revoked', 'user_role_changed'];
   const loadAudit = async () => {
@@ -3995,7 +4012,7 @@ async function admLogs(pane) {
 }
 
 async function admControls(pane) {
-  pane.innerHTML = `
+  admSkel(pane, 'controls', `
     <div class="card"><h3>${ic('lock')} Money kill switches</h3><p class="sub">Stop money movement in one tap without touching the market. The daily payout cap is set by environment variable.</p>
       <div class="row u12"><span>Deposits</span><button id="btn-dep-switch" class="btn small ghost">&hellip;</button></div>
       <div class="row u12"><span>Withdrawals</span><button id="btn-wd-switch" class="btn small ghost">&hellip;</button></div>
@@ -4011,7 +4028,7 @@ async function admControls(pane) {
     </div>
     <div class="card"><h3>${ic('shield')} Security policies</h3>
       <p class="sub">Admin login uses the 12-word recovery phrase plus TOTP 2FA when AGRO_ADMIN_TOTP_SECRET is set. IP allowlisting is controlled by AGRO_ADMIN_IPS. Every protected action lands in the hash-chained audit log.</p>
-      <div id="sec-status" class="muted u42"><p class="muted">Loading&hellip;</p></div></div>`;
+      <div id="sec-status" class="muted u42"><p class="muted">Loading&hellip;</p></div></div>`);
   try {
     const w = await api('admin/watchtower');
     S.moneyFlags = w.moneyFlags || S.moneyFlags; S.adminBots = w.bots; S.adminTreasury = w.treasury;
@@ -4052,10 +4069,10 @@ async function admControls(pane) {
 }
 
 async function admReports(pane) {
-  pane.innerHTML = `
+  admSkel(pane, 'reports', `
     <div class="card"><h3>${ic('book')} Financial report</h3><p class="sub">Fee revenue, platform balances and money flows by status, for reconciliation and accounting.</p>
       <div id="cc-reports"><p class="muted">Loading&hellip;</p></div></div>
-    <div class="card"><h3>Volume by market</h3><div id="cc-rep-markets"></div></div>`;
+    <div class="card"><h3>Volume by market</h3><div id="cc-rep-markets"></div></div>`);
   try {
     const r = await api('admin/reports');
     const box = $('#cc-reports');
@@ -4130,6 +4147,16 @@ function startLiveData() {
   if (!S.timers) S.timers = [];
   S.timers.push(setInterval(refreshMe, 10000));
   S.timers.push(setInterval(checkStale, 5000));
+  // Command Centre quiet refresh: re-fetch data every 20s while the admin view
+  // is on screen. The build-once skeletons mean this only patches data
+  // containers — never while the admin is typing or a user drawer is open.
+  S.timers.push(setInterval(() => {
+    if (S.tab !== 'admin' || document.hidden) return;
+    const ae = document.activeElement;
+    if (ae && ae.closest && ae.closest('#adm-pane') && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName)) return;
+    if (document.querySelector('.adm-detail')) return;
+    renderTab('admin', true);
+  }, 20000));
   if (typeof EventSource === 'undefined') {
     S.timers.push(setInterval(refreshMarkets, 2500));
     return;
