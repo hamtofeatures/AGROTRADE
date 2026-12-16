@@ -415,23 +415,35 @@ class Api {
       return this.ok({ challengeId: c.challengeId, positions: c.positions, ttl: CHALLENGE_TTL_MS });
     }
 
-    // ----- auth: forgot password — step 1: nickname + phrase challenge -----
+    // ----- auth: forgot password — step 1: email/nickname + phrase challenge -----
     if (method === 'POST' && path === '/api/auth/forgot-password') {
       if (!this.rateLimit(`forgot:${this.ip(req)}`, 10, 3600_000)) {
         return { status: 429, json: { error: 'Too many attempts \u2014 try again later' } };
       }
-      const username = String(body.username || '').trim().toLowerCase();
-      const lockMs = this.lockedUntil(username, this.ip(req)) - Date.now();
+      const handle = String(body.username || body.email || '').trim().toLowerCase();
+      const lockMs = this.lockedUntil(handle, this.ip(req)) - Date.now();
       if (lockMs > 0) {
         return this.bad(`Too many failed logins for this account \u2014 try again in ${Math.ceil(lockMs / 60_000)} minute(s)`, 429);
       }
-      const user = Object.values(s.users).find((u) => u.username === username);
+      const byEmail = handle.includes('@');
+      const user = Object.values(s.users).find((u) => (byEmail ? u.email === handle : u.username === handle));
       if (!user) {
         const c = this.createChallenge(null, 'password-reset');
         return this.ok({ challengeId: c.challengeId, positions: c.positions, ttl: CHALLENGE_TTL_MS });
       }
-      if (user.demo || !user.passwordHash) return this.bad('This account has no password to reset \u2014 demo accounts log in with the demo button');
-      const c = this.createChallenge(user.id, 'password-reset', { walletId: user.activeWalletId });
+      if (user.demo) return this.bad('That is a demo nickname \u2014 use the demo button on the login screen');
+      // Phrase material lives on the Main wallet for modern accounts and on the
+      // user record for legacy phrase-only accounts. Resolve in that order.
+      const wallets = Array.isArray(user.wallets) ? user.wallets : [];
+      const w = wallets.find((x) => x.id === user.activeWalletId) || wallets.find((x) => x.id === 'wl_main') || wallets[0] || null;
+      const meta = w && Array.isArray(w.phraseHashes) ? { walletId: w.id } : {};
+      if (!meta.walletId && !Array.isArray(user.phraseHashes)) {
+        // No recovery material at all: answer like an unknown account so the
+        // endpoint never reveals whether the handle exists.
+        const c = this.createChallenge(null, 'password-reset');
+        return this.ok({ challengeId: c.challengeId, positions: c.positions, ttl: CHALLENGE_TTL_MS });
+      }
+      const c = this.createChallenge(user.id, 'password-reset', meta);
       return this.ok({ challengeId: c.challengeId, positions: c.positions, ttl: CHALLENGE_TTL_MS });
     }
 
@@ -440,10 +452,10 @@ class Api {
       if (!this.rateLimit(`reset:${this.ip(req)}`, 20, 3600_000)) {
         return { status: 429, json: { error: 'Too many attempts \u2014 try again later' } };
       }
-      const username = String(body.username || '').trim().toLowerCase();
+      const handle = String(body.username || '').trim().toLowerCase();
       const r = await this.verifyChallenge(body.challengeId, body.words, 'password-reset');
-      if (r.error || !r.user || r.user.username !== username) {
-        this.recordAuthFailure(username, this.ip(req));
+      if (r.error || !r.user || (r.user.username !== handle && r.user.email !== handle)) {
+        this.recordAuthFailure(handle, this.ip(req));
         return this.bad(r.error || 'Incorrect words \u2014 check your phrase and try again', 401);
       }
       const me = r.user;
@@ -456,7 +468,7 @@ class Api {
       this.engine.signOutAllSessions(me.id, null);
       this.engine.audit('password_reset_via_phrase', me.username, this.ip(req));
       this.engine.notifyUser(me, 'AGROTRADE: your password was reset using your recovery phrase and all devices were signed out. Not you? Contact support immediately.');
-      this.recordAuthSuccess(username, this.ip(req));
+      this.recordAuthSuccess(handle, this.ip(req));
       this.engine.save();
       return this.ok({ ok: true });
     }

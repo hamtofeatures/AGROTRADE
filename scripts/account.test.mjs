@@ -218,3 +218,53 @@ test('password reset via the 12-word phrase: challenge, reset, old password dies
   const audit = e.state.auditLog.filter((a) => a.action === 'password_reset_via_phrase');
   assert.equal(audit.length, 1, 'the reset is audited once');
 });
+
+test('forgot password accepts the email, not just the username', async () => {
+  const e = makeEngine();
+  const api = new Api(e);
+  const reg = await api.route(mockReq(), 'POST', '/api/auth/register', { username: 'mailuser', email: 'mailuser@example.com', password: 'Plough-Market-77x', country: 'UG', tz: 'Africa/Kampala' });
+  assert.equal(reg.status, 200);
+  const phrase = reg.json.phrase;
+
+  const f1 = await api.route(mockReq(), 'POST', '/api/auth/forgot-password', { username: 'mailuser@example.com' });
+  assert.equal(f1.status, 200, 'email works as the handle in step 1');
+  const words = f1.json.positions.map((p) => phrase[p - 1]);
+  const ok = await api.route(mockReq(), 'POST', '/api/auth/reset-password', { username: 'mailuser@example.com', challengeId: f1.json.challengeId, words, newPassword: 'Fresh-Plough-88z', confirmPassword: 'Fresh-Plough-88z' });
+  assert.equal(ok.status, 200, 'the same email works in step 2');
+  const login = await api.route(mockReq(), 'POST', '/api/auth/login', { email: 'mailuser@example.com', password: 'Fresh-Plough-88z' });
+  assert.equal(login.status, 200);
+});
+
+test('legacy phrase-only accounts can set a password via forgot password', async () => {
+  const e = makeEngine();
+  const api = new Api(e);
+  const { hashPhrase } = require('../src/auth.js');
+  const salt = 'legacy-salt';
+  const phrase = ['able', 'acid', 'acorn', 'actor', 'adapt', 'agent', 'album', 'alert', 'alien', 'alley', 'amber', 'anchor'];
+  const legacy = { id: 'usr_legacy', username: 'oldtimer', email: 'old@example.com', role: 'user', salt, phraseHashes: await hashPhrase(phrase, salt), balance: 0, positions: [], txs: [] };
+  e.state.users[legacy.id] = legacy;
+
+  const f1 = await api.route(mockReq(), 'POST', '/api/auth/forgot-password', { username: 'oldtimer' });
+  assert.equal(f1.status, 200, 'phrase-only accounts are not blocked as demo');
+  const words = f1.json.positions.map((p) => phrase[p - 1]);
+  const ok = await api.route(mockReq(), 'POST', '/api/auth/reset-password', { username: 'oldtimer', challengeId: f1.json.challengeId, words, newPassword: 'Brand-New-Pass-1', confirmPassword: 'Brand-New-Pass-1' });
+  assert.equal(ok.status, 200, 'a password is set from the phrase');
+  const login = await api.route(mockReq(), 'POST', '/api/auth/login', { email: 'oldtimer', password: 'Brand-New-Pass-1' });
+  assert.equal(login.status, 200, 'the account now logs in with the new password');
+});
+
+test('forgot password falls back to the Main wallet when activeWalletId is missing', async () => {
+  const e = makeEngine();
+  const api = new Api(e);
+  const reg = await api.route(mockReq(), 'POST', '/api/auth/register', { username: 'walletless', email: 'wl@example.com', password: 'Plough-Market-77x', country: 'UG', tz: 'Africa/Kampala' });
+  assert.equal(reg.status, 200);
+  const phrase = reg.json.phrase;
+  const u = Object.values(e.state.users).find((x) => x.username === 'walletless');
+  u.activeWalletId = 'wl_gone';
+
+  const f1 = await api.route(mockReq(), 'POST', '/api/auth/forgot-password', { username: 'walletless' });
+  assert.equal(f1.status, 200);
+  const words = f1.json.positions.map((p) => phrase[p - 1]);
+  const ok = await api.route(mockReq(), 'POST', '/api/auth/reset-password', { username: 'walletless', challengeId: f1.json.challengeId, words, newPassword: 'Fresh-Plough-88z', confirmPassword: 'Fresh-Plough-88z' });
+  assert.equal(ok.status, 200, 'wl_main phrase is used when activeWalletId points nowhere');
+});
