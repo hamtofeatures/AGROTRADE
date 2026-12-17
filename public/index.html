@@ -1,9 +1,11 @@
 <!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#08080b" />
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#08080b" />
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f6f8" />
+  <meta name="color-scheme" content="dark light" />
   <title>AGROTRADE — Trade Agricultural Prices</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -225,11 +227,10 @@
       <main id="view"></main>
       </div>
       <nav class="tabs" id="tabs" aria-label="Main">
-        <button class="tab" data-tab="home" data-route="#/home" aria-current="page"><span class="tab-glyph" aria-hidden="true">◉</span><span>Home</span></button>
-        <button class="tab" data-tab="trade" data-route="#/trade"><span class="tab-glyph" aria-hidden="true">⇄</span><span>Trade</span></button>
-        <button class="tab" data-tab="wallet" data-route="#/wallet"><span class="tab-glyph" aria-hidden="true">◈</span><span>Wallet</span></button>
-        <button class="tab" data-tab="chat" data-route="#/chat"><span class="tab-glyph" aria-hidden="true">◎</span><span>Chat</span></button>
-        <button class="tab" data-tab="more" data-route="#/more"><span class="tab-glyph" aria-hidden="true">≡</span><span>Account</span></button>
+        <button class="tab" data-tab="home" data-route="#/home" aria-current="page"><svg class="tab-ic" aria-hidden="true"><use href="#i-home"/></svg><span>Home</span></button>
+        <button class="tab" data-tab="trade" data-route="#/trade"><svg class="tab-ic" aria-hidden="true"><use href="#i-bolt"/></svg><span>Trade</span></button>
+        <button class="tab" data-tab="wallet" data-route="#/wallet"><svg class="tab-ic" aria-hidden="true"><use href="#i-wallet"/></svg><span>Wallet</span></button>
+        <button class="tab" data-tab="more" data-route="#/more"><svg class="tab-ic" aria-hidden="true"><use href="#i-gear"/></svg><span>More</span></button>
         <button class="tab hidden" data-tab="admin" data-route="#/admin"><svg class="tab-ic" aria-hidden="true"><use href="#i-shield"/></svg><span>Watchtower</span></button>
       </nav>
     </section>
