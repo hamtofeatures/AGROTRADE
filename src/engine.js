@@ -1074,12 +1074,19 @@ class Engine {
     const t = Date.now();
     const absRatio = Math.abs(this.invRatio(m));
     const prev = m.riskMode || 'normal';
+    const eatDay = new Date(t + 3 * 3600_000).toISOString().slice(0, 10); // EAT calendar day
+    if (m.riskEventDay !== eatDay) {
+      m.riskEventDay = eatDay;
+      m.riskEventsToday = 0;
+    }
     let next = prev;
     if (absRatio >= RISK_TRIGGER_RATIO) {
       next = absRatio >= RISK_REDUCE_ONLY_RATIO ? 'reduce_only' : 'throttled';
       m.riskTargetHedgeUgx = round(Math.max(0, RISK_HEDGE_FRACTION * (Math.abs(m.houseInvBase * m.thetaUgx) - RISK_TRIGGER_RATIO * m.invLimitUgx)), 2);
     } else if (absRatio < RISK_RELEASE_RATIO) {
       next = 'normal';
+      m.riskTargetHedgeUgx = 0;
+    } else {
       m.riskTargetHedgeUgx = 0;
     }
     if (next !== prev && t - (m.lastRiskTransitionAt || 0) >= RISK_COOLDOWN_MS) {
@@ -1229,17 +1236,28 @@ class Engine {
       if (lev > risk.maxLeverage) return { error: `Your account age allows max ${risk.maxLeverage}x leverage` };
     }
 
-    if (!opts.bot && user.balance < margin + round(notional * (TRADING_FEE_BPS + LP_FEE_BPS) / 10_000, 2)) return { error: 'Insufficient balance for margin and fees' };
-
     const price = this.quoteUgx(m, side, notional);
     const qty = notional / price;
 
-    // House protection: reject trades that push house exposure past its limits.
-    // The risk throttle's clip cap applies only to trades ADDING house exposure.
+    // House exposure side of this trade, resolved BEFORE the balance check so
+    // the fee schedule (rebate / surcharge) is part of affordability — otherwise
+    // enforced throttled mode can push an exact-balance user negative.
     const mid = this.midUgx(m);
     const invNow = m.houseInvBase * mid;
     const invAfter = (side === 'long' ? m.houseInvBase - qty : m.houseInvBase + qty) * mid;
     const deRisks = Math.abs(invAfter) <= Math.abs(invNow) + 1;
+
+    let treasuryBps = TRADING_FEE_BPS;
+    if (!opts.bot && !this.riskShadowOnly) {
+      if (deRisks) treasuryBps = Math.max(0, TRADING_FEE_BPS - RISK_REBATE_BPS);
+      else if (m.riskMode === 'throttled') treasuryBps = TRADING_FEE_BPS + RISK_SURCHARGE_BPS;
+    }
+    const treasuryFee = round(notional * treasuryBps / 10_000, 2);
+    const lpFee = round(notional * LP_FEE_BPS / 10_000, 2);
+    if (!opts.bot && user.balance < margin + treasuryFee + lpFee) return { error: 'Insufficient balance for margin and fees' };
+
+    // House protection: reject trades that push house exposure past its limits.
+    // The risk throttle's clip cap applies only to trades ADDING house exposure.
     if (!opts.bot) {
       if (!this.riskShadowOnly && !deRisks && m.riskMode === 'throttled') {
         const crowdCap = round(MAX_POSITION_NOTIONAL_UGX * RISK_MAX_CROWD_ORDER_FRAC, 2);
@@ -1266,13 +1284,7 @@ class Engine {
     // Fees: treasury + LP pool, both hardcoded bps of notional. The risk throttle
     // makes crowded flow pay a surcharge and unwinding flow a rebate — the LP fee
     // is untouched so LP yield stays protected. Shadow mode leaves fees as-is.
-    let treasuryBps = TRADING_FEE_BPS;
-    if (!opts.bot && !this.riskShadowOnly) {
-      if (deRisks) treasuryBps = Math.max(0, TRADING_FEE_BPS - RISK_REBATE_BPS);
-      else if (m.riskMode === 'throttled') treasuryBps = TRADING_FEE_BPS + RISK_SURCHARGE_BPS;
-    }
-    const treasuryFee = round(notional * treasuryBps / 10_000, 2);
-    const lpFee = round(notional * LP_FEE_BPS / 10_000, 2);
+    // (treasuryBps / treasuryFee / lpFee were resolved before the balance check.)
     m.lp.accruedUgx = round(m.lp.accruedUgx + lpFee, 2);
     s.treasury.feesUgx = round(s.treasury.feesUgx + treasuryFee, 2);
     m.volumeUgx24h = round(m.volumeUgx24h + notional, 2);
