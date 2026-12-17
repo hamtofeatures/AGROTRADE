@@ -72,7 +72,46 @@
   --fs-num: 30px;
 }
 
-/* The demo design is dark-only — no light-theme override. */
+/* Light mode follows the phone's system setting (prefers-color-scheme). */
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+
+    --bg: #f4f6f8;
+    --bg-aura-1: rgba(16, 185, 129, 0.09);
+    --bg-aura-2: rgba(91, 140, 255, 0.09);
+    --panel: #ffffff;
+    --panel-2: #eef1f4;
+    --line: rgba(15, 23, 42, 0.12);
+    --line-soft: rgba(15, 23, 42, 0.07);
+    --overlay: rgba(15, 23, 42, 0.45);
+    --shadow: rgba(15, 23, 42, 0.14);
+    --chart-bg: #ffffff;
+    --card-edge: rgba(15, 23, 42, 0.16);
+
+    --text: #1e293b;
+    --strong: #0f172a;
+    --muted: rgba(15, 23, 42, 0.55);
+
+    --green: #059669;
+    --green-dim: #047857;
+    --accent: #10b981;
+    --on-accent: #06281a;
+
+    --active-bg: rgba(16, 185, 129, 0.12);
+    --ok-bg: rgba(16, 185, 129, 0.12);   --ok-fg: #047857;
+    --warn-bg: rgba(217, 119, 6, 0.12);  --warn-fg: #b45309;
+    --bad-bg: rgba(220, 38, 38, 0.10);   --bad-fg: #b91c1c;
+    --info-bg: rgba(37, 99, 235, 0.10);  --info-fg: #1d4ed8;
+    --toast-bg: rgba(255, 255, 255, 0.96);
+    --note-bg: #fef3c7; --note-border: #b45309; --note-fg: #7c2d12;
+
+    --glass: rgba(15, 23, 42, 0.045);
+    --glass-line: rgba(15, 23, 42, 0.10);
+    --nav-bg: rgba(255, 255, 255, 0.9);
+    --phone-bg: #f4f6f8;
+  }
+}
 
 /* ---------- 2. Base / reset ---------- */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
@@ -172,7 +211,7 @@ body.sh .sheet { transform: none; }
 .btn.primary { background: var(--accent); color: var(--on-accent); }
 .btn.sell { background: var(--red); color: #fff; }
 .btn.ghost { background: none; border: 1px solid var(--line); color: var(--text); }
-.btn.dark { background: #0f172a; color: #fff; }
+.btn.dark { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); }
 .btn.dark:disabled { opacity: 0.6; }
 .btn.sm, .btn.small { width: auto; min-height: 36px; margin: 0; padding: 0 14px; font-size: 13px; border-radius: var(--r-sm); }
 .btn:focus-visible { outline-offset: 2px; }
@@ -1122,7 +1161,6 @@ body {
 /* --- home screen --- */
 .home-wrap { display: flex; flex-direction: column; gap: 14px; padding-bottom: 8px; }
 .home-top { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 0; }
-.home-hi { font-size: 15px; font-weight: 800; color: var(--strong); letter-spacing: -0.01em; }
 .glass-chip { background: var(--glass); border: 1px solid var(--glass-line); border-radius: 9999px; padding: 5px 10px; font-size: 11px; font-weight: 700; color: var(--text); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
 
 .home-ring-wrap { position: relative; display: flex; align-items: center; justify-content: center; margin: 2px auto 0; width: 248px; height: 248px; }
@@ -1275,3 +1313,44 @@ body[data-tab="home"] .shell-head { display: none; }
 #dot-ring { width: 244px; height: 244px; cursor: pointer; }
 .home-ring-center #ring-main { font-size: 28px; }
 .glow-card { height: 192px; }
+
+/* ==========================================================================
+   10. Light mode — the demo shell adapts to the phone's system theme
+   ========================================================================== */
+@media (prefers-color-scheme: light) {
+  body {
+    background:
+      radial-gradient(60% 50% at 50% 0%, var(--bg-aura-1), transparent 60%),
+      radial-gradient(50% 45% at 85% 90%, var(--bg-aura-2), transparent 60%),
+      var(--bg);
+  }
+  #main-screen { background: var(--phone-bg); box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.1), 0 30px 90px rgba(15, 23, 42, 0.18); }
+  .phone-aura { background: radial-gradient(75% 42% at 50% 18%, var(--active-glow-soft, rgba(16, 185, 129, 0.14)), transparent 72%); }
+
+  .statusbar { color: rgba(15, 23, 42, 0.9); }
+  .sb-sig { color: rgba(15, 23, 42, 0.65); }
+  .sb-sig b { background: rgba(15, 23, 42, 0.12); }
+  .sb-notch { background: #0f172a; border-color: rgba(15, 23, 42, 0.2); }
+
+  .tabs { border-top-color: var(--line-soft); }
+  .tab { color: rgba(15, 23, 42, 0.45); }
+
+  .glow-card { background: #ffffff; border-color: rgba(15, 23, 42, 0.1); box-shadow: 0 14px 30px rgba(15, 23, 42, 0.1); }
+  .glow-card.active { border-color: rgba(15, 23, 42, 0.22); }
+  .glow-card .gc-ic { background: rgba(15, 23, 42, 0.08); }
+  .glow-card .gc-sub { color: rgba(15, 23, 42, 0.75); }
+  .glow-dots button { background: rgba(15, 23, 42, 0.25); }
+  .glow-dots button.on { background: var(--strong); }
+
+  .home-ring-center #ring-pct { background: rgba(15, 23, 42, 0.08); }
+  .home-open { color: #047857; }
+  .home-open.closed { color: #b91c1c; }
+
+  .home-breakdown.gcx-maize  .bd-r small { color: #059669; }
+  .home-breakdown.gcx-coffee .bd-r small { color: #b45309; }
+  .home-breakdown.gcx-soy    .bd-r small { color: #1d4ed8; }
+  .home-breakdown.gcx-wallet .bd-r small { color: #a21caf; }
+
+  .sheet { background: #ffffff; border-top-color: var(--line); }
+  .btn.dark { background: rgba(15, 23, 42, 0.08); border-color: rgba(15, 23, 42, 0.2); }
+}

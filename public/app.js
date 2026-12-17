@@ -704,6 +704,7 @@ function homeDrawRing(canvas, cards, activeIdx, state) {
   const total = cards.reduce((a, c) => a + 1, 0);
   const bounds = cards.map((c, i) => ({ start: i / total, end: (i + 1) / total, color: c.color }));
   const active = bounds[Math.min(activeIdx, bounds.length - 1)];
+  const light = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
   state.pulse = (state.pulse || 0) + 0.045;
   state.spin = (state.spin || 0) + 0.0065;
   for (let i = 0; i < state.dots.length; i++) {
@@ -719,10 +720,10 @@ function homeDrawRing(canvas, cards, activeIdx, state) {
       ctx.beginPath(); ctx.arc(x, y, d.size * 3.2 * breath, 0, Math.PI * 2);
       ctx.fillStyle = active.color + '44'; ctx.fill();
       ctx.beginPath(); ctx.arc(x, y, d.size * 2.0 * breath, 0, Math.PI * 2);
-      ctx.fillStyle = '#ffffff'; ctx.shadowColor = active.color; ctx.shadowBlur = 14; ctx.fill(); ctx.shadowBlur = 0;
+      ctx.fillStyle = light ? '#0f172a' : '#ffffff'; ctx.shadowColor = active.color; ctx.shadowBlur = 14; ctx.fill(); ctx.shadowBlur = 0;
     } else {
       ctx.beginPath(); ctx.arc(x, y, d.size * 1.4, 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(255,255,255,${0.22 + 0.08 * breath})`; ctx.fill();
+      ctx.fillStyle = light ? `rgba(15,23,42,${0.26 + 0.1 * breath})` : `rgba(255,255,255,${0.22 + 0.08 * breath})`; ctx.fill();
     }
   }
 }
@@ -812,7 +813,8 @@ function viewHome(el, isUpdate) {
     if (rp) {
       const up = t.pnl >= 0;
       rp.textContent = `${up ? '+' : '-'}${money(Math.abs(t.pnl))} PnL`;
-      rp.style.color = up ? '#6ee7b7' : '#fca5a5';
+      const light = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
+      rp.style.color = up ? (light ? '#047857' : '#6ee7b7') : (light ? '#b91c1c' : '#fca5a5');
     }
     document.documentElement.style.setProperty('--active-glow', c.color);
     document.documentElement.style.setProperty('--active-glow-soft', c.gs);
