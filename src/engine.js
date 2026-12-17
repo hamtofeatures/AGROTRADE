@@ -54,6 +54,7 @@ const VAULT_PERFORMANCE_FEE_PCT = 10;    // treasury takes 10% of vault strategy
 const PROTECT_MIN_NOTIONAL_UGX = 10_000;
 const PROTECT_PREMIUM_BASE = 0.04;       // premium = maxPayout × (base + slope × days/90)
 const PROTECT_PREMIUM_SLOPE = 0.06;
+const PROTECT_PREMIUM_NEAR_MONEY = 1.5;  // premium scales up to +150% as the strike approaches the money
 const PROTECT_ALLOWED_MONTHS = [3, 6, 12, 24];
 const LP_ALLOWED_MONTHS = [3, 6, 12, 24];
 
@@ -1459,9 +1460,14 @@ class Engine {
         this.closePosition(user, r.position.id);
         const loss = round(balanceBefore - user.balance, 2);
         if (loss > 0) {
-          s.treasury.balanceUgx = round(s.treasury.balanceUgx - loss, 2);
+          // The open+close fee pair was split between the treasury (burned into
+          // feesUgx) and the LP pool (accruedUgx): refund each side from where
+          // it went, so the treasury never absorbs the LP share.
+          const lpShare = round(Math.min(2 * amount * LP_FEE_BPS / 10_000, Math.max(0, m.lp.accruedUgx)), 2);
+          m.lp.accruedUgx = round(m.lp.accruedUgx - lpShare, 2);
+          s.treasury.balanceUgx = round(s.treasury.balanceUgx - (loss - lpShare), 2);
           user.balance = round(user.balance + loss, 2);
-          this.audit('swap_rejected_refund', user.username, `${fmtFee(loss)} UGX refunded — swap rejected by the slippage guard at no cost`);
+          this.audit('swap_rejected_refund', user.username, `${fmtFee(loss)} UGX refunded (${fmtFee(lpShare)} from the LP pool) — swap rejected by the slippage guard at no cost`);
         }
         return { error: 'Price moved too much before your swap landed — nothing was traded. Try again.' };
       }
@@ -1548,7 +1554,11 @@ class Engine {
     const price = this.midUgx(m);
     const strikeUgx = round(price * strikeP / 100, 2);
     const maxPayoutUgx = round(notional * depthP / 100, 2);
-    const premiumUgx = round(maxPayoutUgx * (PROTECT_PREMIUM_BASE + PROTECT_PREMIUM_SLOPE * d / 90), 2);
+    // A strike 1% from the money is far likelier to pay than one 15% away, so
+    // the premium ramps up to +150% over the last 15 points of proximity.
+    const otmPts = kind === 'floor' ? 100 - strikeP : strikeP - 100;
+    const nearMoney = Math.min(1, Math.max(0, (15 - otmPts) / 15));
+    const premiumUgx = round(maxPayoutUgx * (PROTECT_PREMIUM_BASE + PROTECT_PREMIUM_SLOPE * d / 90) * (1 + PROTECT_PREMIUM_NEAR_MONEY * nearMoney), 2);
     return {
       marketId, kind, notionalUgx: notional, strikePct: strikeP, depthPct: depthP, months: termMonths, days: d,
       priceUgx: round(price, 2), strikeUgx, maxPayoutUgx, premiumUgx,
