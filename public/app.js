@@ -2913,7 +2913,9 @@ function roomMsgHtml(m, opts) {
 async function loadCommunity(force) {
   const list = $('#community-list');
   if (!list) return;
-  if (!S._rooms) await loadRooms();
+  // always refresh the room list: the view is re-rendered on every visit and
+  // the chips carry their click handlers, so they must be rebuilt and rebound
+  await loadRooms();
   const roomId = S.room || 'global';
   try {
     const r = await api(`rooms/${roomId}`);
