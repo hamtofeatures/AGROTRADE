@@ -1,7 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
-const { newId, round, now, newWalletAddress, REFERENCE_DRIFT_BAND_PCT, KYC_LIMITS_UGX, KYC_MAX_ATTEMPTS, KYC_RETRY_FEE_UGX, MAX_WALLETS, REFERRAL_XP, PAPER_START_UGX, HOUSE_EQUITY_FLOOR_PCT, PAYOUT_DAILY_CAP_UGX, TWO_ADMIN_DEPOSIT_UGX, SHOCK_MAX_PCT, SHOCK_CLOSE_LOSS_PCT } = require('./engine');
+const { newId, round, now, newWalletAddress, COMMUNITY_ROOMS, ROOM_MSG_CAP, ROOM_PIN_CAP, ROOM_REACTIONS, REFERENCE_DRIFT_BAND_PCT, KYC_LIMITS_UGX, KYC_MAX_ATTEMPTS, KYC_RETRY_FEE_UGX, MAX_WALLETS, REFERRAL_XP, PAPER_START_UGX, HOUSE_EQUITY_FLOOR_PCT, PAYOUT_DAILY_CAP_UGX, TWO_ADMIN_DEPOSIT_UGX, SHOCK_MAX_PCT, SHOCK_CLOSE_LOSS_PCT } = require('./engine');
 const { generatePhrase, hashPhrase, verifyWord, hashPassword, verifyPassword, PHRASE_LENGTH, SAMPLE_SIZE, verifyTotp, passwordProblem } = require('./auth');
 const countries = require('./countries');
 const { isValidAddress, ASSETS } = require('./chaincheck');
@@ -21,6 +21,16 @@ const LOCKOUT_MAX_MS = 15 * 60_000;          // capped at 15 min
 function hashToken(token) {
   return crypto.createHash('sha256').update(String(token || '')).digest('hex');
 }
+
+// Staff = admins plus the dedicated support role. Staff can read every support
+// ticket, moderate chat rooms and enter the staff room; nothing else changes.
+function isStaff(u) {
+  return !!u && (u.role === 'admin' || u.role === 'support');
+}
+
+const SUP_CATEGORIES = ['Deposit', 'Withdrawal', 'Account', 'Trading', 'KYC', 'Other'];
+const SUP_PRIORITIES = ['low', 'normal', 'high', 'urgent'];
+const SUP_STATUSES = ['open', 'in_progress', 'resolved', 'closed'];
 
 function publicUser(u) {
   return {
@@ -779,66 +789,255 @@ class Api {
       return this.ok({ ...t, user: publicUser(me) });
     }
 
-    // ----- trading community chat -----
+    // ----- community chat rooms -----
+    // Seeded rooms in engine.state.rooms; the staff room is staff-only.
+    // Message shape: { id, userId, username, text, t, replyTo, reactions }.
+    const roomAccess = (u, room) => {
+      if (!room) return false;
+      if (room.kind === 'staff') return isStaff(u);
+      return true;
+    };
+    const roomSummary = (u) => COMMUNITY_ROOMS
+      .filter((r) => roomAccess(u, s.rooms[r.id]))
+      .map((r) => {
+        const room = s.rooms[r.id];
+        return {
+          id: r.id, name: r.name, kind: r.kind, flag: r.flag || null, desc: r.desc || null,
+          messages: room.messages.length,
+          pinned: (room.pinned || []).length,
+          lastAt: room.messages.length ? room.messages[0].t : null,
+        };
+      });
+    const publicMsg = (m) => ({ id: m.id, userId: m.userId, username: m.username, text: m.text, t: m.t, replyTo: m.replyTo || null, reactions: m.reactions || {} });
+
+    if (method === 'GET' && path === '/api/rooms' && me) {
+      this.engine.initRooms();
+      return this.ok({ rooms: roomSummary(me), staff: isStaff(me), canPost: !me.demo, reactions: ROOM_REACTIONS });
+    }
+    if (method === 'GET' && seg[1] === 'rooms' && seg[2] && seg[2] !== 'reports' && !seg[3] && me) {
+      this.engine.initRooms();
+      const room = s.rooms[seg[2]];
+      if (!roomAccess(me, room)) return this.bad('This room is private', 403);
+      const def = COMMUNITY_ROOMS.find((r) => r.id === room.id) || room;
+      const pinned = (room.pinned || []).map((pid) => room.messages.find((m) => m.id === pid)).filter(Boolean).map(publicMsg);
+      return this.ok({
+        room: { id: room.id, name: def.name, kind: def.kind, flag: def.flag || null, desc: def.desc || null },
+        messages: room.messages.slice(0, 100).map(publicMsg),
+        pinned,
+        canPost: !me.demo,
+        canModerate: isStaff(me),
+      });
+    }
+    if (method === 'POST' && seg[1] === 'rooms' && seg[3] === 'messages' && !seg[4] && me) {
+      if (me.demo) return this.bad('Demo accounts cannot post in the community');
+      if (!this.rateLimit(`chat:${me.id}`, 10, 60_000)) {
+        return this.bad('Slow down — wait a moment before posting again', 429);
+      }
+      this.engine.initRooms();
+      const room = s.rooms[seg[2]];
+      if (!roomAccess(me, room)) return this.bad('This room is private', 403);
+      const text = String(body.text || '').trim().slice(0, 500);
+      if (!text) return this.bad('Write a message first');
+      let replyTo = null;
+      if (body.replyTo) {
+        const src = room.messages.find((m) => m.id === String(body.replyTo));
+        if (!src) return this.bad('The message you replied to is no longer in the room');
+        replyTo = { id: src.id, username: src.username, text: String(src.text).slice(0, 90) };
+      }
+      const msg = { id: newId('msg'), userId: me.id, username: me.username, text, t: now(), replyTo, reactions: {} };
+      room.messages.unshift(msg);
+      if (room.messages.length > ROOM_MSG_CAP) room.messages.length = ROOM_MSG_CAP;
+      this.engine.save();
+      return this.ok({ message: publicMsg(msg) });
+    }
+    if (method === 'POST' && seg[1] === 'rooms' && seg[5] === 'react' && me) {
+      this.engine.initRooms();
+      const room = s.rooms[seg[2]];
+      if (!roomAccess(me, room)) return this.bad('This room is private', 403);
+      const msg = room.messages.find((m) => m.id === seg[4]);
+      if (!msg) return this.bad('Message not found');
+      const emoji = String(body.emoji || '');
+      if (!ROOM_REACTIONS.includes(emoji)) return this.bad('Unknown reaction');
+      msg.reactions = msg.reactions || {};
+      const list = msg.reactions[emoji] || [];
+      const i = list.indexOf(me.username);
+      if (i >= 0) list.splice(i, 1); else list.push(me.username);
+      if (list.length) msg.reactions[emoji] = list; else delete msg.reactions[emoji];
+      this.engine.save();
+      return this.ok({ reactions: msg.reactions });
+    }
+    if (method === 'DELETE' && seg[1] === 'rooms' && seg[3] === 'messages' && seg[4] && me && isStaff(me)) {
+      this.engine.initRooms();
+      const room = s.rooms[seg[2]];
+      if (room) room.messages = room.messages.filter((m) => m.id !== seg[4]);
+      this.engine.save();
+      return this.ok({ ok: true });
+    }
+    if (method === 'POST' && seg[1] === 'rooms' && seg[5] === 'report' && me) {
+      this.engine.initRooms();
+      const room = s.rooms[seg[2]];
+      if (!roomAccess(me, room)) return this.bad('This room is private', 403);
+      const msg = room.messages.find((m) => m.id === seg[4]);
+      if (!msg) return this.bad('Message not found');
+      const reason = String(body.reason || '').trim().slice(0, 200) || 'no reason given';
+      s.roomReports = s.roomReports || [];
+      s.roomReports.unshift({ id: newId('rep'), roomId: room.id, messageId: msg.id, username: msg.username, text: String(msg.text).slice(0, 200), reportedBy: me.username, reason, t: now(), handled: false });
+      if (s.roomReports.length > 200) s.roomReports.length = 200;
+      this.engine.audit('chat_reported', me.username, `${msg.username} in ${room.id}: ${reason.slice(0, 80)}`);
+      this.engine.notifyStaff(`AGROTRADE: ${me.username} reported a message by ${msg.username} in ${room.name} — review it in the staff room.`);
+      this.engine.save();
+      return this.ok({ ok: true });
+    }
+    if (method === 'POST' && seg[1] === 'rooms' && seg[3] === 'pin' && me && isStaff(me)) {
+      this.engine.initRooms();
+      const room = s.rooms[seg[2]];
+      if (!room) return this.bad('Room not found');
+      if (body.messageId) {
+        const msg = room.messages.find((m) => m.id === String(body.messageId));
+        if (!msg) return this.bad('Message not found');
+        room.pinned = room.pinned || [];
+        if (!room.pinned.includes(msg.id)) {
+          room.pinned.unshift(msg.id);
+          if (room.pinned.length > ROOM_PIN_CAP) room.pinned.length = ROOM_PIN_CAP;
+        }
+      } else {
+        room.pinned = [];
+      }
+      this.engine.save();
+      return this.ok({ pinned: room.pinned });
+    }
+    if (method === 'DELETE' && seg[1] === 'rooms' && seg[3] === 'pin' && seg[4] && me && isStaff(me)) {
+      this.engine.initRooms();
+      const room = s.rooms[seg[2]];
+      if (room) room.pinned = (room.pinned || []).filter((pid) => pid !== seg[4]);
+      this.engine.save();
+      return this.ok({ pinned: room.pinned || [] });
+    }
+    if (method === 'GET' && path === '/api/rooms/reports' && me && isStaff(me)) {
+      this.engine.initRooms();
+      return this.ok({ reports: s.roomReports || [] });
+    }
+    if (method === 'POST' && seg[1] === 'rooms' && seg[2] === 'reports' && seg[3] && seg[4] === 'handle' && me && isStaff(me)) {
+      const rep = (s.roomReports || []).find((r) => r.id === seg[3]);
+      if (!rep) return this.bad('Report not found');
+      rep.handled = true;
+      rep.handledBy = me.username;
+      this.engine.audit('chat_report_handled', me.username, rep.id);
+      this.engine.save();
+      return this.ok({ report: rep });
+    }
+
+    // ----- legacy flat community endpoints (kept for cached clients) -----
     if (method === 'GET' && path === '/api/community' && me) {
-      return this.ok({ messages: (s.community || []).slice(0, 100) });
+      this.engine.initRooms();
+      const g = s.rooms.global;
+      return this.ok({ messages: g.messages.slice(0, 100).map((m) => ({ id: m.id, userId: m.userId, username: m.username, text: m.text, t: m.t })) });
     }
     if (method === 'POST' && path === '/api/community' && me) {
       if (me.demo) return this.bad('Demo accounts cannot post in the community');
       if (!this.rateLimit(`chat:${me.id}`, 10, 60_000)) {
         return this.bad('Slow down — wait a moment before posting again', 429);
       }
+      this.engine.initRooms();
       const text = String(body.text || '').trim().slice(0, 500);
       if (!text) return this.bad('Write a message first');
-      s.community = s.community || [];
-      s.community.unshift({ id: newId('msg'), userId: me.id, username: me.username, text, t: now() });
-      if (s.community.length > 200) s.community.length = 200;
+      const g = s.rooms.global;
+      g.messages.unshift({ id: newId('msg'), userId: me.id, username: me.username, text, t: now(), replyTo: null, reactions: {} });
+      if (g.messages.length > ROOM_MSG_CAP) g.messages.length = ROOM_MSG_CAP;
       this.engine.save();
       return this.ok({ ok: true });
     }
-    if (method === 'DELETE' && seg[1] === 'community' && seg[2] && me && me.role === 'admin') {
-      s.community = (s.community || []).filter((m) => m.id !== seg[2]);
+    if (method === 'DELETE' && seg[1] === 'community' && seg[2] && me && isStaff(me)) {
+      this.engine.initRooms();
+      const g = s.rooms.global;
+      g.messages = g.messages.filter((m) => m.id !== seg[2]);
       this.engine.save();
       return this.ok({ ok: true });
     }
 
     // ----- in-app support requests -----
+    // Tickets carry a number, category, priority, assigned staff member and a
+    // status workflow: open -> in_progress -> resolved -> closed. The support
+    // role and admins share the staff view; users only ever see their own.
     if (method === 'POST' && path === '/api/support' && me) {
       const subject = String(body.subject || '').trim().slice(0, 120);
       const text = String(body.text || '').trim().slice(0, 1000);
       if (!subject) return this.bad('Give your request a short subject');
+      const category = SUP_CATEGORIES.includes(body.category) ? body.category : 'Other';
       s.support = s.support || [];
       const open = s.support.filter((t) => t.userId === me.id && t.status === 'open');
       if (open.length >= 3) return this.bad('You already have 3 open requests — wait for an answer before opening another');
-      const ticket = { id: newId('sup'), userId: me.id, username: me.username, subject, status: 'open', messages: [{ by: 'user', text: text || subject, t: now() }], createdAt: now(), closedAt: null };
+      s.supportSeq = (s.supportSeq || 0) + 1;
+      const ticket = { id: newId('sup'), number: s.supportSeq, userId: me.id, username: me.username, subject, category, priority: 'normal', status: 'open', assignedTo: null, messages: [{ by: 'user', text: text || subject, t: now() }], createdAt: now(), closedAt: null };
       s.support.unshift(ticket);
-      if (s.support.length > 300) s.support.length = 300;
-      this.engine.audit('support_created', me.username, subject.slice(0, 80));
+      if (s.support.length > 1000) s.support.length = 1000;
+      this.engine.audit('support_created', me.username, `#${ticket.number} ${subject.slice(0, 80)}`);
       this.engine.save();
       return this.ok({ ticket });
     }
     if (method === 'GET' && path === '/api/support' && me) {
-      const tickets = me.role === 'admin' ? (s.support || []) : (s.support || []).filter((t) => t.userId === me.id);
-      return this.ok({ tickets, isAdmin: me.role === 'admin' });
+      const tickets = isStaff(me) ? (s.support || []) : (s.support || []).filter((t) => t.userId === me.id);
+      return this.ok({ tickets, isAdmin: isStaff(me), staff: isStaff(me), categories: SUP_CATEGORIES, priorities: SUP_PRIORITIES, statuses: SUP_STATUSES });
     }
     if (method === 'POST' && seg[1] === 'support' && seg[3] === 'close' && me) {
       const t = (s.support || []).find((x) => x.id === seg[2]);
       if (!t) return this.bad('Support request not found');
-      if (me.role !== 'admin') return this.bad('Only the operator can close a support request');
+      if (!isStaff(me)) return this.bad('Only the platform team can close a support request');
       t.status = 'closed';
       t.closedAt = now();
-      this.engine.audit('support_closed', me.username, t.subject.slice(0, 80));
+      this.engine.audit('support_closed', me.username, `#${t.number} ${t.subject.slice(0, 80)}`);
+      this.engine.notifyUser({ id: t.userId, username: t.username }, `AGROTRADE: support request #${t.number} "${t.subject.slice(0, 40)}" was closed. Open a new one if you still need help.`);
+      this.engine.save();
+      return this.ok({ ticket: t });
+    }
+    if (method === 'POST' && seg[1] === 'support' && seg[3] === 'status' && me) {
+      const t = (s.support || []).find((x) => x.id === seg[2]);
+      if (!t) return this.bad('Support request not found');
+      if (!isStaff(me)) return this.bad('Only the platform team can change a request status');
+      const status = String(body.status || '');
+      if (!SUP_STATUSES.includes(status)) return this.bad('Unknown status');
+      t.status = status;
+      if (status === 'closed') t.closedAt = now(); else t.closedAt = null;
+      if ((status === 'resolved' || status === 'closed') && !t.resolvedAt) t.resolvedAt = now();
+      this.engine.audit('support_status', me.username, `#${t.number} -> ${status}`);
+      if (status === 'resolved') this.engine.notifyUser({ id: t.userId, username: t.username }, `AGROTRADE: support request #${t.number} "${t.subject.slice(0, 40)}" was marked resolved. Reply there if it is not, or open a new request.`);
+      this.engine.save();
+      return this.ok({ ticket: t });
+    }
+    if (method === 'POST' && seg[1] === 'support' && seg[3] === 'assign' && me) {
+      const t = (s.support || []).find((x) => x.id === seg[2]);
+      if (!t) return this.bad('Support request not found');
+      if (!isStaff(me)) return this.bad('Only the platform team can take a request');
+      t.assignedTo = body.unassign ? null : me.username;
+      this.engine.audit('support_assigned', me.username, `#${t.number} -> ${t.assignedTo || 'nobody'}`);
+      this.engine.save();
+      return this.ok({ ticket: t });
+    }
+    if (method === 'POST' && seg[1] === 'support' && seg[3] === 'priority' && me) {
+      const t = (s.support || []).find((x) => x.id === seg[2]);
+      if (!t) return this.bad('Support request not found');
+      if (!isStaff(me)) return this.bad('Only the platform team can change a request priority');
+      const priority = String(body.priority || '');
+      if (!SUP_PRIORITIES.includes(priority)) return this.bad('Unknown priority');
+      t.priority = priority;
+      this.engine.audit('support_priority', me.username, `#${t.number} -> ${priority}`);
       this.engine.save();
       return this.ok({ ticket: t });
     }
     if (method === 'POST' && seg[1] === 'support' && seg[2] && me) {
-      const t = (s.support || []).find((x) => x.id === seg[2] && (x.userId === me.id || me.role === 'admin'));
+      const t = (s.support || []).find((x) => x.id === seg[2] && (x.userId === me.id || isStaff(me)));
       if (!t) return this.bad('Support request not found');
       if (t.status === 'closed') return this.bad('This request is closed — open a new one if you still need help');
       const text = String(body.text || '').trim().slice(0, 1000);
       if (!text) return this.bad('Write a message');
-      t.messages.push({ by: me.role === 'admin' && t.userId !== me.id ? 'admin' : 'user', text, t: now() });
+      const byStaff = isStaff(me) && t.userId !== me.id;
+      t.messages.push({ by: byStaff ? 'admin' : 'user', text, t: now() });
       if (t.messages.length > 50) t.messages.length = 50;
+      if (!byStaff && (t.status === 'resolved')) {
+        t.status = 'open';
+        this.engine.audit('support_reopened', me.username, `#${t.number}`);
+      }
+      if (byStaff && !t.assignedTo) t.assignedTo = me.username;
       this.engine.save();
       return this.ok({ ticket: t });
     }
@@ -1265,7 +1464,7 @@ class Api {
             pendingWithdrawals: (s.withdrawals || []).filter((w) => w.status === 'pending').length,
             pendingDeposits: (s.deposits || []).filter((d) => d.status === 'pending').length,
             pendingKyc: real.filter((u) => u.kycStatus === 'pending').length,
-            openSupport: (s.support || []).filter((t) => t.status !== 'closed').length,
+            openSupport: (s.support || []).filter((t) => t.status === 'open' || t.status === 'in_progress').length,
             paused: !!s.paused,
           },
           pairs,
