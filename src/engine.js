@@ -68,6 +68,23 @@ const PAPER_START_UGX = 1_000_000;       // practice-mode starting balance
 const HOUSE_MAX_DAY_DRAWDOWN_PCT = 3;    // per-market: house losing 3% of that market's day-start equity triggers de-risk mode
 const HOUSE_EQUITY_FLOOR_PCT = 80;       // total house equity below 80% of initial capital auto-pauses the whole market
 
+// ---- internal risk throttle (hysteresis) — engages before the hard stops above ----
+// A financial incentive layer on house inventory: as the house gets loaded up on
+// one side, the crowded side pays more (surcharge + wider spread + smaller max
+// clips), while trades that unwind the house pay less (treasury-fee rebate).
+// Everything stays internal — no external brokers, no house-against-house fakes.
+const RISK_TRIGGER_RATIO = 0.40;         // engage the throttle at 40% of invLimitUgx
+const RISK_RELEASE_RATIO = 0.20;         // return to normal only below 20% (prevents flapping)
+const RISK_REDUCE_ONLY_RATIO = 0.80;     // above 80% only unwinding trades are allowed
+const RISK_COOLDOWN_MS = 10_000;         // 10s minimum between mode transitions/logs
+const RISK_SURCHARGE_BPS = 15;           // extra treasury fee bps on trades adding house risk
+const RISK_REBATE_BPS = TRADING_FEE_BPS; // treasury-fee rebate when a trade shrinks house risk (full waive)
+const RISK_MAX_CROWD_ORDER_FRAC = 0.5;   // in throttled mode a single order may commit at most 50% of the normal size cap
+const RISK_HEDGE_FRACTION = 0.70;        // displayed hedge target: 70% of the exposure above the 40% trigger
+const RISK_SPREAD_BOOST_THROTTLED = 1.25;   // spread multiplier while throttled
+const RISK_SPREAD_BOOST_REDUCE_ONLY = 1.5;  // spread multiplier while in reduce-only
+const RISK_SHADOW_ONLY = process.env.AGRO_RISK_SHADOW !== '0'; // default: observe only (log + Watchtower); set AGRO_RISK_SHADOW=0 to enforce
+
 // ---- automated world price feed ----
 const PRICE_POLL_MIN_MS = 2000;          // never poll faster than every 2s
 const PRICE_POLL_DEFAULT_MS = Number(process.env.AGRO_PRICE_POLL_MS) || 2000;
@@ -222,6 +239,10 @@ function freshState() {
       houseCashUgx: HOUSE_CAPITAL_UGX / MARKET_SEEDS.length,
       initialHouseEquityUgx: HOUSE_CAPITAL_UGX / MARKET_SEEDS.length,
       effectiveSpreadBps: s.spreadBps,
+      riskMode: 'normal',
+      lastRiskTransitionAt: 0,
+      riskEventsToday: 0,
+      riskTargetHedgeUgx: 0,
       lp: { totalUgx: LP_SEED_UGX, accruedUgx: 0, shares: { house_seed: LP_SEED_UGX } },
       candles: [],
       tickHistory: [],
@@ -292,6 +313,7 @@ class Engine {
   constructor() {
     this.state = freshState();
     this.saveTimer = null;
+    this.riskShadowOnly = RISK_SHADOW_ONLY; // per-instance so deployments can flip it at runtime
     this.initRooms();
   }
 
@@ -342,6 +364,10 @@ class Engine {
             m.nextHouseFlow = m.nextHouseFlow ?? 0;
             m.lastHouseFlow = m.lastHouseFlow ?? null;
             m.effectiveSpreadBps = m.effectiveSpreadBps ?? s.spreadBps;
+            m.riskMode = m.riskMode ?? 'normal';
+            m.lastRiskTransitionAt = m.lastRiskTransitionAt ?? 0;
+            m.riskEventsToday = m.riskEventsToday ?? 0;
+            m.riskTargetHedgeUgx = m.riskTargetHedgeUgx ?? 0;
             m.dayHighUgx = m.dayHighUgx ?? m.lastUgxPrice ?? s.thetaSeedUgx;
             m.dayLowUgx = m.dayLowUgx ?? m.lastUgxPrice ?? s.thetaSeedUgx;
             m.lp = m.lp || { totalUgx: LP_SEED_UGX, accruedUgx: 0, shares: { house_seed: LP_SEED_UGX } };
@@ -993,6 +1019,7 @@ class Engine {
     const deRisks = Math.abs(invAfter) <= Math.abs(invNow) + 1;
     if (deRisks) return null; // anything that unwinds house exposure is always welcome
     if (m.deRisk) return `House is de-risking ${m.id} after a large drawdown — only position-closing trades are accepted right now`;
+    if (!this.riskShadowOnly && m.riskMode === 'reduce_only') return `House risk throttle: ${m.id} is in reduce-only mode — only trades that close or oppose the house position are accepted right now`;
     if (Math.abs(invAfter) > m.invLimitUgx) return `House risk limit reached in ${m.id} — try a smaller size or the other direction`;
     return null;
   }
@@ -1025,12 +1052,44 @@ class Engine {
   // Also called every 10ms by the fast loop: they detect market changes and re-quote faster
   // than any human can blink (1 billion+ operations/sec class hardware assumed).
   botsReact(m) {
-    if (!this.state.bots.enabled) return;
+    const mode = this.updateRiskMode(m);
+    if (!this.state.bots.enabled) return mode;
     // Widen the spread when the house is loaded up — classic dealer risk management.
     const stress = clamp(Math.abs(this.invRatio(m)), 0, 2);
-    m.effectiveSpreadBps = round(m.spreadBps * (1 + 1.5 * stress), 2);
+    let spread = m.spreadBps * (1 + 1.5 * stress);
+    if (m.riskMode === 'throttled') spread *= RISK_SPREAD_BOOST_THROTTLED;
+    else if (m.riskMode === 'reduce_only') spread *= RISK_SPREAD_BOOST_REDUCE_ONLY;
+    m.effectiveSpreadBps = round(spread, 2);
     // House inventory is mirrored into bots state for the Watchtower.
     this.state.bots.inventoryBase[m.base] = round(m.houseInvBase, 4);
+    return mode;
+  }
+
+  // Risk-throttle state machine: normal -> throttled (40% of inventory limit) ->
+  // reduce_only (80%), releasing back to normal only below 20% so small trades
+  // around the trigger can't flap the mode. Runs in shadow mode by default
+  // (RISK_SHADOW_ONLY): transitions are logged and surfaced in the Watchtower
+  // but nothing is blocked and no fee changes — set AGRO_RISK_SHADOW=0 to enforce.
+  updateRiskMode(m) {
+    const t = Date.now();
+    const absRatio = Math.abs(this.invRatio(m));
+    const prev = m.riskMode || 'normal';
+    let next = prev;
+    if (absRatio >= RISK_TRIGGER_RATIO) {
+      next = absRatio >= RISK_REDUCE_ONLY_RATIO ? 'reduce_only' : 'throttled';
+      m.riskTargetHedgeUgx = round(Math.max(0, RISK_HEDGE_FRACTION * (Math.abs(m.houseInvBase * m.thetaUgx) - RISK_TRIGGER_RATIO * m.invLimitUgx)), 2);
+    } else if (absRatio < RISK_RELEASE_RATIO) {
+      next = 'normal';
+      m.riskTargetHedgeUgx = 0;
+    }
+    if (next !== prev && t - (m.lastRiskTransitionAt || 0) >= RISK_COOLDOWN_MS) {
+      m.riskMode = next;
+      m.lastRiskTransitionAt = t;
+      m.riskEventsToday = (m.riskEventsToday || 0) + 1;
+      const exposureBefore = round(Math.abs(m.houseInvBase * m.thetaUgx), 0);
+      this.audit('house_risk', 'system', `Risk throttle ${m.id}: ${prev} -> ${next} at ${round(absRatio * 100, 1)}% of inventory limit (exposure ${fmtFee(exposureBefore)} UGX, target hedge ${fmtFee(m.riskTargetHedgeUgx)} UGX${this.riskShadowOnly ? ', shadow mode' : ', ENFORCING'})`);
+    }
+    return m.riskMode || 'normal';
   }
 
   botLoop() {
@@ -1176,7 +1235,16 @@ class Engine {
     const qty = notional / price;
 
     // House protection: reject trades that push house exposure past its limits.
+    // The risk throttle's clip cap applies only to trades ADDING house exposure.
+    const mid = this.midUgx(m);
+    const invNow = m.houseInvBase * mid;
+    const invAfter = (side === 'long' ? m.houseInvBase - qty : m.houseInvBase + qty) * mid;
+    const deRisks = Math.abs(invAfter) <= Math.abs(invNow) + 1;
     if (!opts.bot) {
+      if (!this.riskShadowOnly && !deRisks && m.riskMode === 'throttled') {
+        const crowdCap = round(MAX_POSITION_NOTIONAL_UGX * RISK_MAX_CROWD_ORDER_FRAC, 2);
+        if (notional > crowdCap) return { error: `House risk throttle active in ${m.id} — max order size right now is ${fmtFee(crowdCap)} UGX, or trade the other direction` };
+      }
       const block = this.houseRiskBlock(m, side, qty);
       if (block) return { error: block };
     }
@@ -1195,8 +1263,15 @@ class Engine {
     // Demand & supply rule: flow immediately re-derives theta.
     this.updateTheta(m);
 
-    // Fees: treasury + LP pool, both hardcoded bps of notional.
-    const treasuryFee = round(notional * TRADING_FEE_BPS / 10_000, 2);
+    // Fees: treasury + LP pool, both hardcoded bps of notional. The risk throttle
+    // makes crowded flow pay a surcharge and unwinding flow a rebate — the LP fee
+    // is untouched so LP yield stays protected. Shadow mode leaves fees as-is.
+    let treasuryBps = TRADING_FEE_BPS;
+    if (!opts.bot && !this.riskShadowOnly) {
+      if (deRisks) treasuryBps = Math.max(0, TRADING_FEE_BPS - RISK_REBATE_BPS);
+      else if (m.riskMode === 'throttled') treasuryBps = TRADING_FEE_BPS + RISK_SURCHARGE_BPS;
+    }
+    const treasuryFee = round(notional * treasuryBps / 10_000, 2);
     const lpFee = round(notional * LP_FEE_BPS / 10_000, 2);
     m.lp.accruedUgx = round(m.lp.accruedUgx + lpFee, 2);
     s.treasury.feesUgx = round(s.treasury.feesUgx + treasuryFee, 2);
@@ -3504,6 +3579,11 @@ module.exports = {
   MARKET_CLOSED_MSG,
   HOUSE_MAX_DAY_DRAWDOWN_PCT,
   HOUSE_EQUITY_FLOOR_PCT,
+  RISK_TRIGGER_RATIO,
+  RISK_RELEASE_RATIO,
+  RISK_REDUCE_ONLY_RATIO,
+  RISK_COOLDOWN_MS,
+  RISK_SHADOW_ONLY,
   CRYPTO_ASSETS,
   SHOCK_MAX_PCT,
   SHOCK_FRESH_MS,
