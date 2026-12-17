@@ -99,6 +99,25 @@ test('a swap rejected by the slippage guard costs nothing beyond the brief marke
   assert.ok(loss < 500_000 * 0.06, `open+close fees and spread must be refunded, lost ${loss.toFixed(0)} UGX`);
   const refund = (s.auditLog || []).filter((a) => a.action === 'swap_rejected_refund').pop();
   assert.ok(refund, 'the refund is audited');
+  // The LP fee share of the refund comes out of the market's LP accrual, not
+  // out of the treasury — the treasury only pays what it actually kept.
+  assert.ok(refund.details.includes('LP pool'), 'the audit note reports the LP share');
+});
+
+test('near-the-money protection strikes pay a rising premium', () => {
+  const e = makeEngine();
+  const far = e.protectQuote({ marketId: 'MAIZE-BEANS', kind: 'floor', notionalUgx: 1_000_000, strikePct: 85, depthPct: 50, months: 3 });
+  const near95 = e.protectQuote({ marketId: 'MAIZE-BEANS', kind: 'floor', notionalUgx: 1_000_000, strikePct: 95, depthPct: 50, months: 3 });
+  const near99 = e.protectQuote({ marketId: 'MAIZE-BEANS', kind: 'floor', notionalUgx: 1_000_000, strikePct: 99, depthPct: 50, months: 3 });
+  const cap105 = e.protectQuote({ marketId: 'MAIZE-BEANS', kind: 'cap', notionalUgx: 1_000_000, strikePct: 105, depthPct: 50, months: 3 });
+  const cap101 = e.protectQuote({ marketId: 'MAIZE-BEANS', kind: 'cap', notionalUgx: 1_000_000, strikePct: 101, depthPct: 50, months: 3 });
+  assert.equal(far.error, undefined); assert.equal(near95.error, undefined);
+  assert.equal(near99.error, undefined); assert.equal(cap105.error, undefined); assert.equal(cap101.error, undefined);
+  assert.ok(near95.premiumUgx > far.premiumUgx * 1.5, 'a 95% floor pays well over the far-OTM premium');
+  assert.ok(near99.premiumUgx > near95.premiumUgx, 'the premium keeps rising toward the money');
+  assert.ok(near99.premiumUgx > far.premiumUgx * 2, 'a 1%-from-the-money floor pays roughly 2.5x');
+  assert.ok(cap101.premiumUgx > cap105.premiumUgx, 'caps ramp the same way on the upside');
+  assert.equal(e.protectQuote({ marketId: 'MAIZE-BEANS', kind: 'floor', notionalUgx: 1_000_000, strikePct: 85, depthPct: 50, months: 3 }).premiumUgx, far.premiumUgx, 'far-OTM strikes keep the base premium');
 });
 
 test('you cannot leave a vault while its cash is locked in open trades', () => {
