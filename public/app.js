@@ -129,7 +129,7 @@ async function api(path, method = 'GET', body) {
     signal: ctrl.signal,
   });
   const json = await res.json();
-  if (!res.ok) throw Object.assign(new Error(json.error || 'Request failed'), { json });
+  if (!res.ok) throw Object.assign(new Error(json.error || 'Request failed'), { json, status: res.status });
   return json;
   } catch (e) {
     if (e.name === 'AbortError') throw new Error('Connection timed out — check your internet and try again');
@@ -373,7 +373,7 @@ async function refreshMe() {
     updateNotifBadge();
     renderViewIfDynamic();
   } catch (e) {
-    if (String(e.message).includes('Unauthorized')) { S.token = null; localStorage.removeItem('agro_token'); location.reload(); }
+    if (e.status === 401 || String(e.message).includes('Unauthorized')) { S.token = null; localStorage.removeItem('agro_token'); location.reload(); }
   }
 }
 
@@ -5000,14 +5000,33 @@ async function boot() {
   const refInput = $('#auth-ref');
   if (refInput && !refInput.value) refInput.value = localStorage.getItem('agro_ref') || '';
   if (S.token) {
-    try {
-      const r = await api('me');
-      S.user = r.user;
+    // Only a real 401 from the server proves the session is dead. A timeout
+    // or unreachable host (e.g. the server waking from idle) used to wipe the
+    // token here and log the user out on every refresh — so retry instead,
+    // and if the server stays unreachable, KEEP the token for the next try.
+    let me = null;
+    let invalid = false;
+    for (let attempt = 0; attempt < 3 && !me; attempt++) {
+      try {
+        me = await api('me');
+      } catch (e) {
+        if (e.status === 401 || String(e.message).includes('Unauthorized')) { invalid = true; break; }
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 2500 * (attempt + 1)));
+      }
+    }
+    if (me) {
+      S.user = me.user;
       enterApp();
       return;
-    } catch (_) {
+    }
+    if (invalid) {
       S.token = null;
       localStorage.removeItem('agro_token');
+    } else {
+      showAuthStep('choice');
+      const err = $('#auth-error');
+      if (err) err.textContent = 'Cannot reach the server right now — your session is kept, try again in a moment';
+      return;
     }
   }
   showAuthStep('choice');
