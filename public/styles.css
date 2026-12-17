@@ -1,6 +1,6 @@
 /* ==========================================================================
    AGROTRADE — stylesheet
-   1. Tokens (dark default, light via prefers-color-scheme)
+   1. Tokens (demo theme: dark-only)
    2. Base / reset
    3. Layout shell (app, topbar, tabs, sheet)
    4. Components (buttons, forms, cards, rows, chips, badges…)
@@ -12,49 +12,58 @@
 :root {
   color-scheme: dark;
 
-  /* surfaces */
-  --bg: #0a110e;
-  --panel: #111a16;
-  --panel-2: #172320;
-  --line: #243229;
-  --overlay: rgba(4, 8, 6, 0.8);
-  --shadow: rgba(0, 0, 0, 0.5);
-  --glow: 0 0 0 1px color-mix(in srgb, var(--green) 55%, transparent), 0 0 18px color-mix(in srgb, var(--green) 28%, transparent);
-  --chart-bg: #0b130f;
-  --card-edge: color-mix(in srgb, var(--green) 16%, var(--line));
+  /* surfaces — deep neutral dark like the app demo */
+  --bg: #08080b;
+  --bg-aura-1: rgba(52, 211, 153, 0.08);
+  --bg-aura-2: rgba(91, 140, 255, 0.08);
+  --panel: #111216;
+  --panel-2: #17181d;
+  --line: rgba(255, 255, 255, 0.10);
+  --line-soft: rgba(255, 255, 255, 0.06);
+  --overlay: rgba(4, 5, 8, 0.82);
+  --shadow: rgba(0, 0, 0, 0.6);
+  --glow: 0 0 0 1px color-mix(in srgb, var(--green) 55%, transparent), 0 0 18px color-mix(in srgb, var(--green) 30%, transparent);
+  --chart-bg: #0b0c10;
+  --card-edge: rgba(255, 255, 255, 0.14);
 
   /* text */
-  --text: #e7efe9;
+  --text: #f8fafc;
   --strong: #ffffff;
-  --muted: #8ba596;
+  --muted: rgba(255, 255, 255, 0.55);
 
-  /* brand + status */
-  --green: #22c55e;
-  --green-dim: #16a34a;
-  --accent: #22c55e;          /* filled buttons / active chips */
-  --on-accent: #04130a;       /* text on --accent */
-  --red: #ef4444;
-  --amber: #f59e0b;
-  --blue: #3b82f6;
+  /* brand + status — demo emerald */
+  --green: #34d399;
+  --green-dim: #10b981;
+  --accent: #34d399;
+  --on-accent: #04130a;
+  --red: #f87171;
+  --amber: #fbbf24;
+  --blue: #5b8cff;
 
   /* tinted backgrounds */
-  --active-bg: #10241a;
-  --ok-bg: #12301e;   --ok-fg: #86efac;
-  --warn-bg: #3a3718; --warn-fg: #fde68a;
-  --bad-bg: #3d1c1c;  --bad-fg: #fca5a5;
-  --info-bg: #1b3556; --info-fg: #93c5fd;
-  --toast-bg: #1d2b24;
+  --active-bg: rgba(52, 211, 153, 0.14);
+  --ok-bg: rgba(52, 211, 153, 0.14);   --ok-fg: #6ee7b7;
+  --warn-bg: rgba(251, 191, 36, 0.14); --warn-fg: #fcd34d;
+  --bad-bg: rgba(248, 113, 113, 0.14);  --bad-fg: #fca5a5;
+  --info-bg: rgba(91, 140, 255, 0.14);  --info-fg: #93c5fd;
+  --toast-bg: rgba(20, 22, 28, 0.94);
   --note-bg: #2b1505; --note-border: #7c2d12; --note-fg: #fed7aa;
 
-  /* shape + spacing */
-  --r-sm: 10px;
-  --r-md: 14px;
-  --r-lg: 20px;
+  /* glass (demo glass-pill) */
+  --glass: rgba(255, 255, 255, 0.06);
+  --glass-line: rgba(255, 255, 255, 0.10);
+  --nav-bg: rgba(14, 15, 20, 0.84);
+
+  /* shape + spacing — demo's big soft radii */
+  --r-sm: 12px;
+  --r-md: 16px;
+  --r-lg: 24px;
   --radius: var(--r-md);
   --gap: 12px;
 
-  /* type */
-  --font: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  /* type — Inter + JetBrains Mono for numbers */
+  --font: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   --fs-xs: 11px;
   --fs-sm: 12.5px;
   --fs-base: 15px;
@@ -63,40 +72,7 @@
   --fs-num: 30px;
 }
 
-@media (prefers-color-scheme: light) {
-  :root {
-    color-scheme: light;
-    --bg: #f3f6f3;
-    --panel: #ffffff;
-    --panel-2: #edf1ee;
-    --line: #d8e0da;
-    --overlay: rgba(20, 24, 21, 0.5);
-    --shadow: rgba(22, 33, 26, 0.16);
-    --glow: 0 0 0 1px color-mix(in srgb, var(--green) 70%, transparent), 0 4px 14px color-mix(in srgb, var(--green) 18%, transparent);
-    --chart-bg: #ffffff;
-    --card-edge: var(--line);
-
-    --text: #16211a;
-    --strong: #0a0f0c;
-    --muted: #5a6d61;
-
-    --green: #15803d;
-    --green-dim: #166534;
-    --accent: #15803d;
-    --on-accent: #ffffff;
-    --red: #dc2626;
-    --amber: #d97706;
-    --blue: #2563eb;
-
-    --active-bg: #e2f4e8;
-    --ok-bg: #dcf5e5;   --ok-fg: #15803d;
-    --warn-bg: #fdf0d3; --warn-fg: #8a5a08;
-    --bad-bg: #fde3e3;  --bad-fg: #b91c1c;
-    --info-bg: #e0edfd; --info-fg: #1d4ed8;
-    --toast-bg: #ffffff;
-    --note-bg: #fef3e2; --note-border: #d97706; --note-fg: #8a3f0b;
-  }
-}
+/* The demo design is dark-only — no light-theme override. */
 
 /* ---------- 2. Base / reset ---------- */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
@@ -1052,3 +1028,83 @@ body.chart-fs { overflow: hidden; }
 .adm-tbl tr[data-user]:hover, .adm-tbl tbody tr:hover { background: color-mix(in srgb, var(--green) 6%, transparent); }
 .adm-tbl code { font-size: 11px; }
 .adm-detail-row td { padding: 0 10px 10px; background: color-mix(in srgb, var(--green) 4%, transparent); }
+
+/* ==========================================================================
+   7. Demo theme — the mobile-app demo design language
+   Dark glass surfaces, emerald glow accents, Inter + JetBrains Mono,
+   frosted bottom nav and pill components.
+   ========================================================================== */
+
+body {
+  background:
+    radial-gradient(60% 50% at 50% 0%, var(--bg-aura-1), transparent 60%),
+    radial-gradient(50% 45% at 85% 90%, var(--bg-aura-2), transparent 60%),
+    var(--bg);
+  background-attachment: fixed;
+  font-family: var(--font);
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* frosted top bar over the ambient background */
+.shell-head { background: color-mix(in srgb, var(--bg) 72%, transparent); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); border-bottom: 1px solid var(--line-soft); }
+.bar { border-bottom: 1px solid var(--line-soft); }
+.bar h1 { font-weight: 750; letter-spacing: -0.01em; }
+
+/* glass panels: cards, sections, heroes */
+.card, .panel, .demo-card, .sec, .hero, .stat, .auth-card, .choice-card {
+  background: var(--panel);
+  border: 1px solid var(--glass-line);
+  border-radius: var(--r-lg);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+}
+.hero { border-color: var(--card-edge); }
+
+/* numeric values get the demo's mono face */
+.num, .mono, .stat b {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+/* buttons: emerald glow primary, soft glass secondary */
+.btn { border-radius: var(--r-md); font-weight: 700; letter-spacing: 0.01em; transition: transform 0.15s ease, filter 0.15s ease; }
+.btn.primary { background: var(--accent); color: var(--on-accent); box-shadow: 0 0 24px rgba(52, 211, 153, 0.35); }
+.btn.primary:active { transform: scale(0.98); }
+.btn.sell { background: #fb7185; color: #1c0509; box-shadow: 0 0 24px rgba(251, 113, 133, 0.28); }
+.btn.ghost { background: var(--glass); border: 1px solid var(--glass-line); color: var(--text); }
+.btn.dark { background: rgba(255, 255, 255, 0.12); border: 1px solid rgba(255, 255, 255, 0.22); }
+
+/* inputs and pills */
+.in { background: var(--glass); border: 1px solid var(--glass-line); border-radius: var(--r-md); color: var(--strong); }
+.in:focus { border-color: color-mix(in srgb, var(--green) 55%, transparent); box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.15); }
+.search { background: var(--glass); border: 1px solid var(--glass-line); border-radius: 9999px; }
+.seg { background: var(--glass); border: 1px solid var(--glass-line); border-radius: var(--r-md); }
+
+/* frosted bottom nav (demo bottom-nav) */
+.tabs {
+  background: var(--nav-bg);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.tab { color: rgba(255, 255, 255, 0.45); font-weight: 600; }
+.tab[aria-current="page"] { color: var(--green); }
+
+/* bottom sheet + toast in the demo's dark-glass style */
+.sheet { background: #101116; border: 1px solid var(--glass-line); border-radius: var(--r-lg) var(--r-lg) 0 0; box-shadow: 0 -20px 60px rgba(0, 0, 0, 0.7); }
+.toast {
+  background: var(--toast-bg);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 9999px;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.6);
+  font-weight: 600;
+}
+
+/* badges and chips keep their hues but lose the green-tinted borders */
+.badge { border-radius: 9999px; font-weight: 700; }
+.chip { border-radius: 9999px; }
+
+/* auth + welcome screens sit on the same glass language */
+.auth-card { background: color-mix(in srgb, var(--panel) 88%, transparent); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
