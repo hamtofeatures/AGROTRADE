@@ -2142,8 +2142,8 @@ class Engine {
       return { error: `The daily payout cap (${fmtFee(PAYOUT_DAILY_CAP_UGX)} UGX) would be exceeded by this withdrawal \u2014 try a smaller amount or wait until tomorrow` };
     }
     const cap = this.kycLimitUgx(user, 'withdraw');
-    if (this.dailyFlowUgx(user, 'withdraw') + amountUgx > cap) {
-      return { error: `Daily withdrawal limit for your verification level is ${fmtFee(cap)} UGX. Verify your ID in the Wallet tab to raise it.` };
+    if (this.dailyFlowUgx(user, 'withdraw') + this.dailyTransfersUgx(user) + amountUgx > cap) {
+      return { error: `Daily withdrawal + transfer limit for your verification level is ${fmtFee(cap)} UGX. Verify your ID in the Wallet tab to raise it.` };
     }
     if (user.balance < amountUgx) return { error: 'Insufficient balance' };
     const feeUgx = round(amountUgx * CRYPTO_WITHDRAW_FEE_PCT / 100, 2);
@@ -2298,10 +2298,18 @@ class Engine {
   // Daily transfer total for the EAT day: transfers count against the same
   // daily ceiling as withdrawals, so a compromised account cannot shuttle
   // money out account-to-account past the tier cap.
+  // EAT day number: the shared bucket key for transfer + withdrawal limits.
+  eatDayNumber() {
+    return Math.floor((Date.now() + 3 * 3_600_000) / 86_400_000);
+  }
+
+  // Transfers share the daily tier cap with withdrawals. Kept in a dedicated
+  // day bucket (like realizedToday) because user.txs is a rolling 200-entry
+  // log that busy traders evict within a day — reading from it would let
+  // 200 rapid trades silently reset the transfer counter.
   dailyTransfersUgx(user) {
-    const EAT_MS = 3 * 3_600_000;
-    const dayStart = Math.floor((Date.now() + EAT_MS) / 86_400_000) * 86_400_000 - EAT_MS;
-    return round((user.txs || []).filter((x) => x.type === 'transfer_out' && (x.t || 0) >= dayStart).reduce((a, x) => a + Math.abs(x.amount || 0), 0), 2);
+    const day = this.eatDayNumber();
+    return user.transferDay === day ? round(user.transferDayUgx || 0, 2) : 0;
   }
 
   transferToUser(fromUser, toUser, amountUgx) {
@@ -2319,6 +2327,9 @@ class Engine {
     if (fromUser.balance < amountUgx) return { error: 'Not enough money in the connected wallet' };
     fromUser.balance = round(fromUser.balance - amountUgx, 2);
     toUser.balance = round(toUser.balance + amountUgx, 2);
+    const day = this.eatDayNumber();
+    if (fromUser.transferDay !== day) { fromUser.transferDay = day; fromUser.transferDayUgx = 0; }
+    fromUser.transferDayUgx = round((fromUser.transferDayUgx || 0) + amountUgx, 2);
     this.touchWallet(fromUser);
     this.touchWallet(toUser);
     this.logTx(fromUser, 'transfer_out', -amountUgx, `Sent to @${toUser.username}`);

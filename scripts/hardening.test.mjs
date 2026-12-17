@@ -240,3 +240,33 @@ test('limit orders that can never fill are expired with a notice, not retried fo
   const note = (e.state.notifications || []).some((n) => n.userId === u.id && /cancelled/.test(n.message));
   assert.ok(note, 'the user is notified about the cancelled order');
 });
+
+test('withdrawals count the transfers already sent today', () => {
+  const e = makeEngine();
+  const u = makeUser(e, 'kate', 20_000_000);
+  const to = makeUser(e, 'mate', 0);
+  u.firstDepositAt = Date.now() - 25 * 3600_000;
+  e.state.priceFeed = e.state.priceFeed || {};
+  e.state.priceFeed.usdUgx = 3700; e.state.priceFeed.fxAt = Date.now();
+  e.transferToUser(u, to, 4_000_000); // most of the 5M verified-day cap
+  const over = e.requestCryptoWithdrawal(u, { asset: 'USDT-BEP20', address: '0x' + 'd'.repeat(40), amountUsd: 300 });
+  assert.match(over.error, /withdrawal \+ transfer/, 'transfers and withdrawals share one daily cap');
+  const fits = e.requestCryptoWithdrawal(u, { asset: 'USDT-BEP20', address: '0x' + 'd'.repeat(40), amountUsd: 250 });
+  assert.equal(fits.error, undefined, fits.error);
+});
+
+test('the transfer day bucket survives tx-log eviction', () => {
+  const e = makeEngine();
+  const from = makeUser(e, 'busy', 1_000_000);
+  const to = makeUser(e, 'calm', 0);
+  from.credentialsChangedAt = 0; from.firstDepositAt = 0;
+  from.kycLevel = 0; // 20,000 UGX/day
+  assert.equal(e.transferToUser(from, to, 15_000).error, undefined);
+  from.txs = Array.from({ length: 200 }, (_, i) => ({ seq: i, type: 'trade', amount: 0, note: 'noise', t: Date.now() }));
+  const stillLimited = e.transferToUser(from, to, 10_000);
+  assert.match(stillLimited.error, /Daily transfer/, '200 evicted log rows must not reset the transfer counter');
+  assert.equal(e.dailyTransfersUgx(from), 15_000, 'the bucket still holds the day total');
+  // a new EAT day resets the bucket
+  from.transferDay = e.eatDayNumber() - 1;
+  assert.equal(e.dailyTransfersUgx(from), 0, 'yesterday is spent');
+});
