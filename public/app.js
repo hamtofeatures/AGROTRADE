@@ -597,6 +597,43 @@ function tickStatusClock() {
 }
 setInterval(tickStatusClock, 30000);
 
+/* ================= THEME — Auto / Light / Dark, chosen in the app ================= */
+
+const THEME_KEY = 'agro_theme';
+
+function themePref() {
+  try { return localStorage.getItem(THEME_KEY) || 'auto'; } catch (_) { return 'auto'; }
+}
+
+function isLightTheme() {
+  const pref = themePref();
+  if (pref === 'light') return true;
+  if (pref === 'dark') return false;
+  return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
+}
+
+function applyTheme() {
+  document.documentElement.dataset.theme = isLightTheme() ? 'light' : 'dark';
+  const meta = $('#meta-theme');
+  if (meta) meta.setAttribute('content', isLightTheme() ? '#f4f6f8' : '#08080b');
+}
+
+function setThemePref(pref) {
+  try { localStorage.setItem(THEME_KEY, pref); } catch (_) {}
+  applyTheme();
+  if (!$('#main-screen').classList.contains('hidden')) renderTab(currentRoute().tab, true);
+}
+
+if (window.matchMedia) {
+  try {
+    window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
+      if (themePref() !== 'auto') return;
+      applyTheme();
+      if (!$('#main-screen').classList.contains('hidden')) renderTab(currentRoute().tab, true);
+    });
+  } catch (_) {}
+}
+
 window.addEventListener('hashchange', () => {
   if ($('#main-screen').classList.contains('hidden')) return;
   renderTab(currentRoute().tab, false);
@@ -718,7 +755,7 @@ function homeDrawRing(canvas, cards, activeIdx, state) {
   const total = cards.reduce((a, c) => a + 1, 0);
   const bounds = cards.map((c, i) => ({ start: i / total, end: (i + 1) / total, color: c.color }));
   const active = bounds[Math.min(activeIdx, bounds.length - 1)];
-  const light = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
+  const light = isLightTheme();
   state.pulse = (state.pulse || 0) + 0.045;
   state.spin = (state.spin || 0) + 0.0065;
   for (let i = 0; i < state.dots.length; i++) {
@@ -827,7 +864,7 @@ function viewHome(el, isUpdate) {
     if (rp) {
       const up = t.pnl >= 0;
       rp.textContent = `${up ? '+' : '-'}${money(Math.abs(t.pnl))} PnL`;
-      const light = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
+      const light = isLightTheme();
       rp.style.color = up ? (light ? '#047857' : '#6ee7b7') : (light ? '#b91c1c' : '#fca5a5');
     }
     document.documentElement.style.setProperty('--active-glow', c.color);
@@ -892,6 +929,14 @@ function viewMore(el, isUpdate) {
           <div><b class="mono">${S.user?.demo ? 'Demo' : (S.user?.kycStatus === 'approved' ? 'Verified' : 'Basic')}</b><small>account tier</small></div>
         </div>
       </div>
+      <div class="more-sec-h">Appearance</div>
+      <div class="more-list card">
+        <div class="theme-seg" id="theme-seg" role="group" aria-label="App theme">
+          <button data-th="auto" class="${themePref() === 'auto' ? 'on' : ''}">Auto (phone)</button>
+          <button data-th="light" class="${themePref() === 'light' ? 'on' : ''}">Light</button>
+          <button data-th="dark" class="${themePref() === 'dark' ? 'on' : ''}">Dark</button>
+        </div>
+      </div>
       ${admin ? `
       <div class="more-sec-h">Oversight</div>
       <div class="more-list card">${row('shield', 'Watchtower', 'Admin oversight console', '#/admin')}</div>
@@ -919,6 +964,7 @@ function viewMore(el, isUpdate) {
       </div>
     </div>`;
   el.querySelectorAll('[data-go]').forEach((b) => { b.onclick = () => go(b.dataset.go); });
+  el.querySelectorAll('#theme-seg [data-th]').forEach((b) => { b.onclick = () => setThemePref(b.dataset.th); });
 }
 
 /* ================= MARKETS ================= */
@@ -4918,6 +4964,7 @@ $('#auth-username').addEventListener('input', checkAvailability);
 $('#reg-email').addEventListener('input', checkAvailability);
 
 async function boot() {
+  applyTheme();
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
     navigator.serviceWorker.addEventListener('controllerchange', () => {
