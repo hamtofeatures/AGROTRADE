@@ -19,6 +19,9 @@ const S = {
   commodities: [],
   paused: false,
   tab: 'markets',
+  prevHash: null,
+  curHash: null,
+  tabNav: false,
   selectedPair: localStorage.getItem('agro_pair') || 'MAIZE-BEANS',
   chartTf: localStorage.getItem('agro_tf') || '15m',
   chartVol: localStorage.getItem('agro_cvol') || '1',
@@ -435,7 +438,7 @@ function enterApp() {
 
 /* ================= ROUTER ================= */
 
-const TAB_ROOTS = ['home', 'markets', 'trade', 'wallet', 'chat', 'earn', 'account', 'more', 'admin', 'settings'];
+const TAB_ROOTS = ['home', 'markets', 'trade', 'wallet', 'earn', 'account', 'more', 'admin', 'settings'];
 
 const TERMS_HTML = `
 <h4>1. Eligibility</h4><p>You must be 18 or older. One account per person.</p>
@@ -515,7 +518,7 @@ async function loadDoc(file, fallback, box) {
 }
 
 const TITLES = {
-  home: 'AGROTRADE', more: 'Account', chat: 'Chat', markets: 'Markets', trade: 'Trade', swap: 'Swap', wallet: 'Wallet', earn: 'Earn',
+  home: 'AGROTRADE', more: 'More', markets: 'Markets', trade: 'Trade', swap: 'Swap', wallet: 'Wallet', earn: 'Earn',
   account: 'Account', admin: 'Watchtower', settings: 'Account',
   leaderboard: 'Top traders', alerts: 'My price alerts',
   deposit: 'Add funds', receive: 'Receive money', withdraw: 'Withdraw', send: 'Send funds',
@@ -530,6 +533,11 @@ function currentRoute() {
   const seg = h.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
   const tab = TAB_ROOTS.includes(seg[0]) ? seg[0] : 'home';
   return { tab, sub: seg.slice(1) };
+}
+
+function tabRootOf(h) {
+  const seg = String(h || '').replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+  return TAB_ROOTS.includes(seg[0]) ? seg[0] : 'home';
 }
 
 function go(route) {
@@ -548,7 +556,7 @@ function syncStateFromRoute(r) {
     if (s0 === 'deposit') S.depMode = r.sub[1] === 'external' ? 'external' : null;
     if (s0 === 'send') S.sendMode = r.sub[1] === 'app' ? 'app' : null;
   }
-  if (r.tab === 'account' || r.tab === 'settings' || r.tab === 'chat') S.settingsView = r.tab === 'chat' ? 'community' : (r.sub[0] || null);
+  if (r.tab === 'account' || r.tab === 'settings') S.settingsView = r.sub[0] || null;
   if (r.tab === 'earn') S.earnView = ['liquidity', 'protect'].includes(r.sub[0]) ? r.sub[0] : null;
   if (r.tab === 'trade' && r.sub[0] && r.sub[0] !== 'swap' && S.markets.some((m) => m.id === r.sub[0])) {
     S.selectedPair = r.sub[0];
@@ -574,7 +582,8 @@ function updateChrome(r) {
   if (ttl && ttl.textContent !== title) ttl.textContent = title;
   document.title = `${title} \u2014 AGROTRADE`;
   const isRoot = r.sub.length === 0 && r.tab !== 'admin';
-  $('#nav-back').classList.toggle('hidden', isRoot);
+  const fromOtherTab = !!S.prevHash && S.prevHash !== location.hash && tabRootOf(S.prevHash) !== r.tab;
+  $('#nav-back').classList.toggle('hidden', isRoot && !fromOtherTab);
   document.querySelectorAll('.tab').forEach((b) => {
     if (b.dataset.tab === S.tab) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
@@ -594,6 +603,11 @@ window.addEventListener('hashchange', () => {
 });
 
 function renderTab(tab, isUpdate = false) {
+  if (location.hash !== S.curHash) {
+    if (!S.tabNav) S.prevHash = S.curHash || S.prevHash || null;
+    S.tabNav = false;
+    S.curHash = location.hash;
+  }
   const r = currentRoute();
   if (S.user?.role === 'admin' && ['home', 'markets', 'trade', 'wallet', 'earn'].includes(r.tab)) return setTab('admin');
   if (tab && tab !== r.tab && tab !== 'settings') return setTab(tab);
@@ -609,7 +623,7 @@ function renderTab(tab, isUpdate = false) {
   else if (r.tab === 'wallet') view = viewWallet;
   else if (r.tab === 'earn') view = viewEarn;
   else if (r.tab === 'admin') view = viewAdmin;
-  else if (r.tab === 'account' || r.tab === 'settings' || r.tab === 'chat') view = viewSettings;
+  else if (r.tab === 'account' || r.tab === 'settings') view = viewSettings;
   else if (r.tab === 'home') view = viewHome;
   else if (r.tab === 'more') view = viewMore;
   else view = viewMarkets;
@@ -894,6 +908,7 @@ function viewMore(el, isUpdate) {
       </div>
       <div class="more-sec-h">Discover</div>
       <div class="more-list card">
+        ${row('chat', 'Trading community', 'Chat with other traders', '#/account/community')}
         ${row('trophy', 'Top traders', 'Monthly leaderboard', '#/markets/leaderboard')}
         ${row('bell', 'Price alerts', 'Your alert rules', '#/markets/alerts')}
       </div>
@@ -4858,7 +4873,7 @@ $('#view').addEventListener('click', (e) => {
     go('#/wallet/send/app');
   }
 });
-document.querySelectorAll('.tab').forEach((b) => { b.onclick = () => go(b.dataset.route); });
+document.querySelectorAll('.tab').forEach((b) => { b.onclick = () => { S.tabNav = true; go(b.dataset.route); }; });
 $('#nav-back').onclick = () => { if (currentRoute().tab === 'admin') go('#/account'); else history.back(); };
 $('#veil').onclick = closeSheet;
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });

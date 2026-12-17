@@ -1286,10 +1286,6 @@ body {
   transition: background 0.55s ease;
 }
 
-/* --- bottom nav: demo's 5-button glyph bar --- */
-.tab-glyph { font-size: 17px; line-height: 1; }
-.tab[aria-current="page"] .tab-glyph { filter: drop-shadow(0 0 8px color-mix(in srgb, var(--green) 65%, transparent)); }
-
 /* the home screen carries its own demo top bar — hide the generic title bar */
 body[data-tab="home"] .shell-head { display: none; }
 
