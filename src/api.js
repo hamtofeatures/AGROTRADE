@@ -1,7 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
-const { newId, round, now, newWalletAddress, COMMUNITY_ROOMS, ROOM_MSG_CAP, ROOM_PIN_CAP, ROOM_REACTIONS, REFERENCE_DRIFT_BAND_PCT, KYC_LIMITS_UGX, KYC_MAX_ATTEMPTS, KYC_RETRY_FEE_UGX, MAX_WALLETS, REFERRAL_XP, PAPER_START_UGX, HOUSE_EQUITY_FLOOR_PCT, PAYOUT_DAILY_CAP_UGX, TWO_ADMIN_DEPOSIT_UGX, SHOCK_MAX_PCT, SHOCK_CLOSE_LOSS_PCT } = require('./engine');
+const { newId, round, now, newWalletAddress, COMMUNITY_ROOMS, ROOM_MSG_CAP, ROOM_PIN_CAP, ROOM_REACTIONS, REFERENCE_DRIFT_BAND_PCT, KYC_LIMITS_UGX, KYC_MAX_ATTEMPTS, KYC_RETRY_FEE_UGX, MAX_WALLETS, REFERRAL_XP, PAPER_START_UGX, HOUSE_EQUITY_FLOOR_PCT, PAYOUT_DAILY_CAP_UGX, TWO_ADMIN_DEPOSIT_UGX, SHOCK_MAX_PCT, SHOCK_CLOSE_LOSS_PCT, RISK_COOLDOWN_MS } = require('./engine');
 const { generatePhrase, hashPhrase, verifyWord, hashPassword, verifyPassword, PHRASE_LENGTH, SAMPLE_SIZE, verifyTotp, passwordProblem } = require('./auth');
 const countries = require('./countries');
 const { isValidAddress, ASSETS } = require('./chaincheck');
@@ -1371,6 +1371,11 @@ class Api {
         if (this.engine.fxUnavailable()) health.push({ level: 'warn', msg: 'No fresh USD/UGX rate - conversions, crypto deposits and withdrawals are blocked and wallet deposits are held until the FX feed recovers' });
         if (s.priceFeed.rateSanityPaused) health.push({ level: 'warn', msg: 'FX sanity pause active - deposits are frozen at the last good USD/UGX rate' });
         if (s.housePaused) health.push({ level: 'warn', msg: 'House equity floor tripped - trading is paused to protect the house' });
+        for (const m of Object.values(s.markets)) {
+          if (m.deRisk) health.push({ level: 'warn', msg: `${m.id} is DE-RISKING after a drawdown - only position-closing trades accepted` });
+          else if (m.riskMode === 'reduce_only') health.push({ level: 'warn', msg: `${m.id} is in REDUCE-ONLY risk mode (inventory past 80% of limit) - only unwinding trades accepted` });
+          else if (m.riskMode === 'throttled') health.push({ level: 'info', msg: `${m.id} is THROTTLED (inventory past 40% of limit) - crowded side pays a surcharge and smaller clips` });
+        }
         if (pendingDeposits > 0) health.push({ level: 'info', msg: `${pendingDeposits} deposit(s) awaiting review` });
         if (pendingWithdrawals > 0) health.push({ level: 'info', msg: `${pendingWithdrawals} withdrawal(s) awaiting payout` });
         const capPct = PAYOUT_DAILY_CAP_UGX > 0 ? Math.round((paidToday / PAYOUT_DAILY_CAP_UGX) * 100) : 0;
@@ -1415,6 +1420,10 @@ class Api {
               invLimitUgx: m.invLimitUgx,
               houseDayDrawdownPct: dayStart > 0 ? round(((dayStart - eq) / dayStart) * 100, 2) : 0,
               deRisk: !!m.deRisk,
+              riskMode: m.riskMode || 'normal',
+              riskTargetHedgeUgx: round(m.riskTargetHedgeUgx || 0, 0),
+              riskCooldownRemainingSec: Math.max(0, Math.ceil(((m.lastRiskTransitionAt || 0) + RISK_COOLDOWN_MS - Date.now()) / 1000)),
+              riskEventsToday: m.riskEventsToday || 0,
               netDemandUgx: round(m.netDemandUgx, 0),
               volume24h: round(m.volumeUgx24h, 0),
               lastHouseFlow: m.lastHouseFlow ? { side: m.lastHouseFlow.side, notionalUgx: round(m.lastHouseFlow.notionalUgx, 0), agoSec: Math.max(0, Math.round((Date.now() - m.lastHouseFlow.t) / 1000)) } : null,
