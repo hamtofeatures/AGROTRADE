@@ -78,10 +78,11 @@ test('instant open+close loses exactly the round-trip fees — no money created 
   assert.equal(close.error, undefined);
 
   const roundTripFees = 2 * round(notional * (TRADING_FEE_BPS + LP_FEE_BPS) / 10_000, 2);
-  // Accounting identity: balance change = margin + realized PnL - total fees.
+  // Accounting identity: the margin is deducted on open and returned once on
+  // close, so the balance change is exactly realized PnL minus total fees.
   // (qtyBase is rounded to 6 decimals, so allow sub-10-UGX drift from that.)
-  assert.ok(Math.abs((u.balance - start) - (notional + close.pnl - roundTripFees)) < 10,
-    `balance drift ${u.balance - start} vs ${notional + close.pnl - roundTripFees}`);
+  assert.ok(Math.abs((u.balance - start) - (close.pnl - roundTripFees)) < 10,
+    `balance drift ${u.balance - start} vs ${close.pnl - roundTripFees}`);
   assert.ok(close.pnl < 0 && close.pnl > -notional * 0.02, 'instant close PnL is the spread, small and negative');
   assert.equal(u.positions.length, 0);
 });
@@ -104,8 +105,10 @@ test('total-loss close (entry gapped to liquidation territory): margin is gone, 
   assert.ok(close.pnl <= -0.9 * pos.margin, `PnL should wipe ~95% of margin, got ${close.pnl}`);
 
   const closeFees = round(notional * (TRADING_FEE_BPS + LP_FEE_BPS) / 10_000, 2);
-  // balance after = before + margin + (margin + pnl - closeFees); pnl ~= -0.95*margin
-  const expected = round(balanceBeforeClose + pos.margin + close.equity, 2);
+  // balance after = before + max(0, margin + pnl - closeFees): the margin is
+  // returned once, and isolated margin floors the payout at zero — a gapped
+  // close can never cost the user more than the margin they posted.
+  const expected = round(balanceBeforeClose + Math.max(0, close.equity), 2);
   assert.equal(round(u.balance, 2), expected);
   assert.equal(u.positions.length, 0);
   assert.ok(close.equity < 0.15 * pos.margin, 'equity left is under the 15% liquidation buffer');

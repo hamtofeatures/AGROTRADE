@@ -613,8 +613,29 @@ class Api {
       return this.bad('Account suspended — contact support', 403);
     }
 
+    // Demo accounts live on paper money: every real-money or real-trade route
+    // is blocked outright so a future regression can never let a practice
+    // account touch the treasury, the pools or the vaults.
+    if (me && me.demo && method !== 'GET' && !path.startsWith('/api/admin')) {
+      const moneyPath = path === '/api/positions' || path === '/api/orders' || path === '/api/swap' || path === '/api/swap/quote'
+        || path === '/api/protect/quote' || path === '/api/protect/buy'
+        || path === '/api/intents' || path === '/api/intents/preview' || path === '/api/intents/execute'
+        || path === '/api/deposits' || path === '/api/withdrawals/prepare' || path === '/api/withdrawals/confirm'
+        || path === '/api/transfer' || path === '/api/alerts'
+        || (seg[1] === 'positions' && (seg[3] === 'close' || seg[3] === 'protect'))
+        || (seg[1] === 'pools' && (seg[3] === 'add' || seg[3] === 'remove'))
+        || (seg[1] === 'vaults' && (seg[3] === 'join' || seg[3] === 'leave'))
+        || (seg[1] === 'intents' && seg[3] === 'cancel');
+      if (moneyPath) return this.bad('Practice accounts use demo money only — create a real account to trade', 403);
+    }
+
     // ----- markets (public) -----
     if (method === 'GET' && path === '/api/markets') {
+      // per-IP throttle: the SSE stream is the intended live feed, polling
+      // this endpoint in a tight loop is signal-scraping
+      if (!this.rateLimit(`mkt:${this.ip(req)}`, 120, 60_000)) {
+        return { status: 429, json: { error: 'Too many price requests — use /api/stream' } };
+      }
       const markets = Object.values(s.markets).map((m) => {
         const price = this.engine.midUgx(m);
         const change24h = m.dayOpenUgx ? ((price - m.dayOpenUgx) / m.dayOpenUgx) * 100 : 0;
@@ -1058,6 +1079,15 @@ class Api {
     }
 
     // ----- trading -----
+    // per-user throttle on every trade/order/swap/intent action: blocks bot
+    // loops that hammer fills to swing inventory skew or inflate volume
+    if (me && method === 'POST' && (path === '/api/positions' || path === '/api/orders' || path === '/api/swap'
+      || (seg[1] === 'positions' && (seg[3] === 'close' || seg[3] === 'protect'))
+      || path === '/api/intents/execute' || (seg[1] === 'intents' && seg[3] === 'cancel'))) {
+      if (!this.rateLimit(`trade:${me.id}`, 30, 60_000)) {
+        return this.bad('Too many trade actions — slow down', 429);
+      }
+    }
     if (method === 'POST' && path === '/api/positions' && me) {
       const r = this.engine.executeMarketOrder(me, body.pair, body.side === 'short' ? 'short' : 'long', body.notionalUgx, body.leverage, {
         stopLoss: body.stopLoss || null,
@@ -1103,6 +1133,9 @@ class Api {
       return q.error ? this.bad(q.error) : this.ok(q);
     }
     if (method === 'POST' && path === '/api/protect/buy' && me) {
+      if (!this.rateLimit(`protect:${me.id}`, 10, 60_000)) {
+        return this.bad('Too many protection purchases — slow down', 429);
+      }
       const r = this.engine.protectBuy(me, body);
       return r.error ? this.bad(r.error) : this.ok({ protection: r.protection, user: publicUser(me) });
     }

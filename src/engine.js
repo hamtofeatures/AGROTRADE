@@ -1162,10 +1162,14 @@ class Engine {
       const risk = this.riskStatus(user);
       if (risk.tradingBlocked) return { error: `Daily loss limit reached (−${DAILY_LOSS_LIMIT_PCT}% of day equity). Trading reopens tomorrow.` };
       if (notional > MAX_POSITION_NOTIONAL_UGX) return { error: `Max position size is ${fmtFee(MAX_POSITION_NOTIONAL_UGX)} UGX` };
+      // The size cap applies to TOTAL exposure per market, not per order —
+      // otherwise N smaller orders stack past the limit.
+      const heldNotional = round((user.positions || []).filter((p) => p.pair === m.id).reduce((a, p) => a + p.qtyBase * this.midUgx(m), 0), 2);
+      if (round(heldNotional + notional, 2) > MAX_POSITION_NOTIONAL_UGX) return { error: `Max total exposure in ${m.id} is ${fmtFee(MAX_POSITION_NOTIONAL_UGX)} UGX — close a position first` };
       if (lev > risk.maxLeverage) return { error: `Your account age allows max ${risk.maxLeverage}x leverage` };
     }
 
-    if (!opts.bot && user.balance < margin) return { error: 'Insufficient balance' };
+    if (!opts.bot && user.balance < margin + round(notional * (TRADING_FEE_BPS + LP_FEE_BPS) / 10_000, 2)) return { error: 'Insufficient balance for margin and fees' };
 
     const price = this.quoteUgx(m, side, notional);
     const qty = notional / price;
@@ -1346,11 +1350,32 @@ class Engine {
       s.treasury.balanceUgx = round(s.treasury.balanceUgx + fee, 2);
       realized = round(equity - fee, 2);
     }
-    user.balance = round(user.balance + pos.margin + realized, 2);
+    // realized (= equity) already contains the returned margin — adding
+    // pos.margin here again refunded every trader their margin twice on every
+    // close, minting free money on each round trip. Floor at zero: isolated
+    // margin means a gapped close can never cost the user more than the margin.
+    user.balance = round(user.balance + Math.max(0, realized), 2);
 
     if (!opts.bot && !String(user.id || '').startsWith('vault_')) {
       this.ensureRiskDay(user);
       user.realizedToday = round((user.realizedToday || 0) + (equity - pos.margin), 2);
+      // wash-trade tripwire: near-instant round trips inflate volume and
+      // leaderboard activity — recorded for moderation, not blocked (the
+      // round-trip fee cost is already a deterrent)
+      if (pos.openedAt && now() - pos.openedAt < 30_000) {
+        this.audit('trade_roundtrip', user.username, `${pos.pair} opened and closed within ${Math.round((now() - pos.openedAt) / 1000)}s`);
+      }
+      // referral XP is earned on the referee's FIRST completed trade, not on
+      // signup — otherwise scripts farm XP by creating accounts
+      if (user.referredBy && !user.refXpAwarded) {
+        const referrer = Object.values(s.users).find((x) => x.id === user.referredBy);
+        if (referrer) {
+          referrer.xp = (referrer.xp || 0) + REFERRAL_XP.referrer;
+          user.xp = (user.xp || 0) + REFERRAL_XP.referee;
+          user.refXpAwarded = true;
+          this.notifyUser(referrer, `AGROTRADE: @${user.username} completed their first trade. +${REFERRAL_XP.referrer} XP earned.`);
+        }
+      }
     }
     this.logTx(user, 'trade_close', realized, `Closed ${pos.side.toUpperCase()} ${pos.pair} PnL ${pnl >= 0 ? '+' : ''}${pnl.toFixed(0)} UGX`, { pnl: round(pnl, 2), pair: pos.pair });
 
@@ -1366,21 +1391,28 @@ class Engine {
     if (!m) return { error: 'Unknown market' };
     if (!this.marketOpen()) return { error: MARKET_CLOSED_MSG };
     if (type !== 'limit') return { error: 'Unsupported order type (use limit; attach SL/TP on positions)' };
-    const margin = round((Number(notionalUgx) || 0) / Math.max(1, Number(leverage) || 1), 2);
+    // clamp leverage BEFORE the margin check — an inflated raw value would
+    // shrink the margin requirement and slip past the balance check
+    const lev = Math.min(MAX_LEVERAGE, Math.max(1, Math.round(Number(leverage) || 1)));
+    const notional = Number(notionalUgx);
+    if (!Number.isFinite(notional) || notional <= 0) return { error: 'Invalid order size' };
+    const trigger = Number(triggerPrice);
+    if (!Number.isFinite(trigger) || trigger <= 0) return { error: 'Invalid trigger price' };
+    const margin = round(notional / lev, 2);
     if (margin < 1000) return { error: 'Minimum order value is 1,000 UGX' };
     if (user.balance < margin) return { error: 'Insufficient balance for margin' };
-    if (!triggerPrice || Number(triggerPrice) <= 0) return { error: 'Invalid trigger price' };
 
     user.pendingOrders = user.pendingOrders || [];
+    if (user.pendingOrders.length >= 30) return { error: 'Too many pending orders — cancel one first (max 30)' };
     const order = {
       id: newId('ord'),
       userId: user.id,
       pair,
       side: side === 'short' ? 'short' : 'long',
       type,
-      triggerPriceUgx: Number(triggerPrice),
-      notionalUgx: round(Number(notionalUgx) || 0, 2),
-      leverage: Math.min(MAX_LEVERAGE, Math.max(1, Number(leverage) || 1)),
+      triggerPriceUgx: trigger,
+      notionalUgx: round(notional, 2),
+      leverage: lev,
       createdAt: now(),
     };
     user.pendingOrders.push(order);
@@ -1391,8 +1423,14 @@ class Engine {
   setProtectiveOrder(user, positionId, kind, price) {
     const pos = user.positions.find((p) => p.id === positionId);
     if (!pos) return { error: 'Position not found' };
-    if (kind === 'stopLoss') pos.stopLoss = price ? Number(price) : null;
-    if (kind === 'takeProfit') pos.takeProfit = price ? Number(price) : null;
+    if (!['stopLoss', 'takeProfit'].includes(kind)) return { error: 'Unknown protective order' };
+    if (price != null && price !== '') {
+      const p = Number(price);
+      if (!Number.isFinite(p) || p <= 0) return { error: 'Protective price must be a positive number' };
+      pos[kind] = p;
+    } else {
+      pos[kind] = null;
+    }
     this.save();
     return { ok: true, position: pos };
   }
@@ -1413,11 +1451,18 @@ class Engine {
     if (direction === 'ugx-to-commodity') {
       if (user.balance < amount) return { error: 'Insufficient balance' };
       const expectedQty = amount / this.quoteUgx(m, 'long', amount);
+      const balanceBefore = user.balance;
       const r = this.executeMarketOrder(user, pairId, 'long', amount, 1, { tag: 'swap' });
       if (r.error) return r;
       const slip = Math.max(0.001, Math.min(0.05, (Number(opts.maxSlippagePct) || 1) / 100));
       if (r.position.qtyBase < expectedQty * (1 - slip)) {
         this.closePosition(user, r.position.id);
+        const loss = round(balanceBefore - user.balance, 2);
+        if (loss > 0) {
+          s.treasury.balanceUgx = round(s.treasury.balanceUgx - loss, 2);
+          user.balance = round(user.balance + loss, 2);
+          this.audit('swap_rejected_refund', user.username, `${fmtFee(loss)} UGX refunded — swap rejected by the slippage guard at no cost`);
+        }
         return { error: 'Price moved too much before your swap landed — nothing was traded. Try again.' };
       }
       return r;
@@ -1487,6 +1532,13 @@ class Engine {
     if (notional < PROTECT_MIN_NOTIONAL_UGX) return { error: `Minimum protected amount is ${fmtFee(PROTECT_MIN_NOTIONAL_UGX)} UGX` };
     const strikeP = Number(strikePct);
     if (!(strikeP >= 50 && strikeP <= 150)) return { error: 'Strike must be 50–150% of the current price' };
+    // A floor struck at or above the current price (or a cap at or below it) is
+    // already in the money: it pays out with near-certainty because the house
+    // price cannot drift more than ±40% from reference. That turns protection
+    // into a risk-free arbitrage against the treasury, so strikes must be
+    // out of the money at purchase: floors below, caps above the live price.
+    if (kind === 'floor' && strikeP >= 100) return { error: 'A floor protects against falling prices — choose a strike below the current price (under 100%)' };
+    if (kind === 'cap' && strikeP <= 100) return { error: 'A cap protects against rising prices — choose a strike above the current price (over 100%)' };
     const depthP = Number(depthPct);
     if (!(depthP >= 1 && depthP <= 50)) return { error: 'Depth (maximum payout) must be 1–50% of the protected amount' };
     const term = Number(months != null ? months : (Number(days) / 30));
@@ -1507,7 +1559,7 @@ class Engine {
   protectBuy(user, body) {
     const q = this.protectQuote(body);
     if (q.error) return q;
-    if (this.state.treasury.balanceUgx < q.maxPayoutUgx) {
+    if (round(this.state.treasury.balanceUgx - (this.state.treasury.protectedUgx || 0), 2) < q.maxPayoutUgx) {
       return { error: 'Protection is temporarily unavailable on this market — treasury cover is being topped up' };
     }
     if (user.balance < q.premiumUgx) return { error: 'Insufficient balance for the premium' };
@@ -2072,9 +2124,6 @@ class Engine {
     const paidToday = this.state.withdrawals
       .filter((x) => x.status !== 'rejected' && x.createdAt >= eatDayStart)
       .reduce((a, x) => a + (x.amount || 0), 0);
-    if (paidToday >= PAYOUT_DAILY_CAP_UGX) {
-      return { error: 'The daily payout cap has been reached \u2014 try again tomorrow' };
-    }
     if (!(depositAddress(asset) || this.state.cryptoWallets[asset] || DEFAULT_CRYPTO_WALLETS[asset] || (this.nativeWallet && this.nativeWallet.payoutsEnabled && this.nativeWallet.supports(asset)))) return { error: 'This asset is not available for payouts yet — contact support' };
     const addr = String(address || '').trim();
     if (!isValidAddress(asset, addr)) return { error: `That does not look like a valid ${cfg.network} address` };
@@ -2083,6 +2132,9 @@ class Engine {
     if (this.fxUnavailable()) return { error: 'The exchange rate is temporarily unavailable — please try again in a few minutes' };
     const usdUgx = this.fxRateOrNull();
     const amountUgx = round(usd * usdUgx, 2);
+    if (paidToday + amountUgx > PAYOUT_DAILY_CAP_UGX) {
+      return { error: `The daily payout cap (${fmtFee(PAYOUT_DAILY_CAP_UGX)} UGX) would be exceeded by this withdrawal \u2014 try a smaller amount or wait until tomorrow` };
+    }
     const cap = this.kycLimitUgx(user, 'withdraw');
     if (this.dailyFlowUgx(user, 'withdraw') + amountUgx > cap) {
       return { error: `Daily withdrawal limit for your verification level is ${fmtFee(cap)} UGX. Verify your ID in the Wallet tab to raise it.` };
@@ -2095,6 +2147,8 @@ class Engine {
       id: newId('wd'),
       userId: user.id,
       username: user.username,
+      walletId: user.activeWalletId || null,
+      walletName: user.activeWalletId ? ((user.wallets || []).find((x) => x.id === user.activeWalletId) || {}).name || null : null,
       method: 'crypto',
       asset,
       address: addr,
@@ -2215,6 +2269,10 @@ class Engine {
     const target = user.wallets.find((w) => w.id === walletId);
     if (!target) return { error: 'Wallet not found' };
     if (target.id === user.activeWalletId) return { ok: true, already: true };
+    if ((user.positions && user.positions.length) || (user.pendingOrders && user.pendingOrders.length)
+      || this.state.withdrawals.some((x) => x.userId === user.id && x.status === 'pending')) {
+      return { error: 'Close your trades and cancel pending orders or withdrawals before switching wallets' };
+    }
     this.touchWallet(user);
     user.activeWalletId = target.id;
     user.balance = round(target.balance, 2);
@@ -2593,9 +2651,11 @@ class Engine {
       }
     } else if (u) {
       u.balance = round(u.balance + w.amount, 2);
+      if (w.walletId && u.activeWalletId === w.walletId) this.touchWallet(u);
       this.logTx(u, 'withdraw_refund', w.amount, 'Withdrawal rejected - funds returned');
     }
-    this.audit(approve ? 'withdrawal_paid' : 'withdrawal_reject', actor, `@${w.username} ${w.amount} UGX`);
+    const walletNote = w.walletName ? ` (from wallet ${w.walletName})` : '';
+    this.audit(approve ? 'withdrawal_paid' : 'withdrawal_reject', actor, `@${w.username} ${w.amount} UGX${walletNote}`);
     this.save();
     return { ok: true };
   }
@@ -2742,11 +2802,11 @@ class Engine {
     const referrer = Object.values(this.state.users).find((u) => u.refCode === code);
     if (!referrer || referrer.id === newUser.id) return;
     newUser.referredBy = referrer.id;
-    referrer.xp = (referrer.xp || 0) + REFERRAL_XP.referrer;
-    newUser.xp = (newUser.xp || 0) + REFERRAL_XP.referee;
     referrer.refCount = (referrer.refCount || 0) + 1;
-    this.notifyUser(referrer, `AGROTRADE: @${newUser.username} joined with your invite code. +${REFERRAL_XP.referrer} XP earned — keep collecting for NFT rewards.`);
-    this.audit('referral', 'system', `@${referrer.username} invited @${newUser.username} (+${REFERRAL_XP.referrer} XP)`);
+    // XP is NOT awarded here: it is granted when the invited user completes
+    // their first real trade (see closePosition), so signup scripts earn nothing.
+    this.notifyUser(referrer, `AGROTRADE: @${newUser.username} joined with your invite code. You earn XP when they complete their first trade.`);
+    this.audit('referral', 'system', `@${referrer.username} invited @${newUser.username} (XP pending first trade)`);
   }
 
   notifyUser(user, message) {
@@ -3044,9 +3104,12 @@ class Engine {
     if (units <= 0) return { error: 'Not a member of this vault' };
     this.syncVaultTvl(v);
     const payout = round(units * this.vaultShareValueUgx(v), 2);
+    const acc = this.vaultAccount(v);
+    if (payout > round(acc.balance + 1, 2)) {
+      return { error: 'This vault has capital locked in open trades — you can leave once they close' };
+    }
     delete v.members[user.id];
     v.units = round(v.units - units, 6);
-    const acc = this.vaultAccount(v);
     acc.balance = round(acc.balance - payout, 2);
     user.balance = round(user.balance + payout, 2);
     this.logTx(user, 'vault_leave', payout, `Left ${v.name} vault`);
