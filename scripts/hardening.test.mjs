@@ -168,3 +168,75 @@ test('demo accounts get 403 on every real-money and real-trade route', async () 
   const read = await api.route(req, 'GET', '/api/markets', {});
   assert.notEqual(read.status, 403, 'GET /api/markets stays available to demo');
 });
+
+test('transfers honour the security hold and count against the daily tier cap', () => {
+  const e = makeEngine();
+  const from = makeUser(e, 'sender', 1_000_000);
+  const to = makeUser(e, 'receiver', 10_000);
+  // a fresh credential change re-arms the 24h hold, just like withdrawals
+  from.credentialsChangedAt = Date.now() - 2 * 3600_000;
+  const held = e.transferToUser(from, to, 50_000);
+  assert.match(held.error, /transfers unlock/, 'a freshly-credentialed account cannot transfer out');
+  from.credentialsChangedAt = 0; from.firstDepositAt = 0;
+  // unverified tier: 20,000 UGX per day shared between withdrawals AND transfers
+  from.kycLevel = 0;
+  const ok1 = e.transferToUser(from, to, 15_000);
+  assert.equal(ok1.error, undefined, ok1.error);
+  const over = e.transferToUser(from, to, 10_000);
+  assert.match(over.error, /Daily transfer/, 'transfers past the daily tier cap are rejected');
+  // verified tier has room
+  from.kycLevel = 1;
+  const ok2 = e.transferToUser(from, to, 100_000);
+  assert.equal(ok2.error, undefined, ok2.error);
+});
+
+test('a transfer challenge for a secondary wallet cannot move the active wallet', async () => {
+  const e = makeEngine();
+  const api = new Api(e);
+  const u = makeUser(e, 'gina', 500_000);
+  const phrase = Array.from({ length: 12 }, (_, i) => `word${i}`);
+  const { hashPhrase } = require('../src/auth.js');
+  const wOther = { id: 'wl_other', name: 'Other', salt: 's1', phraseHashes: await hashPhrase(phrase, 's1'), balance: 0 };
+  const wMain = { id: 'wl_main', name: 'Main', salt: 's2', phraseHashes: await hashPhrase(phrase, 's2'), balance: 500_000 };
+  u.wallets = [wOther, wMain];
+  u.activeWalletId = 'wl_main';
+  const c = api.createChallenge(u.id, 'transfer', { walletId: 'wl_other' });
+  const req = { url: new URL('http://localhost/api/transfer'), headers: { authorization: `Bearer ${api.issueToken(u, null)}` }, socket: { remoteAddress: '127.0.0.1' } };
+  const res = await api.route(req, 'POST', '/api/transfer', {
+    challengeId: c.challengeId,
+    words: [phrase[c.positions[0] - 1], phrase[c.positions[1] - 1], phrase[c.positions[2] - 1]],
+    to: 'receiver', amountUgx: 1000,
+  });
+  assert.equal(res.status, 401, 'the secondary-wallet challenge must not authorise the transfer');
+  assert.match(res.json.error, /currently connected wallet/);
+});
+
+test('pending limit orders collectively reserve margin, and new accounts cannot stack leverage', () => {
+  const e = makeEngine();
+  const u = makeUser(e, 'henry', 10_000);
+  const first = e.placePendingOrder(u, { pair: 'MAIZE-BEANS', side: 'long', type: 'limit', triggerPrice: 100, notionalUgx: 9_000, leverage: 1 });
+  assert.equal(first.error, undefined, first.error);
+  const stacked = e.placePendingOrder(u, { pair: 'MAIZE-BEANS', side: 'long', type: 'limit', triggerPrice: 101, notionalUgx: 2_000, leverage: 1 });
+  assert.match(stacked.error, /already reserved/, 'pending orders reserve margin collectively, not per order');
+  // a brand-new account is limited to 2x leverage on placement, not only on fill
+  const fresh = makeUser(e, 'newbie2', 10_000_000);
+  fresh.createdAt = Date.now() - 3600_000;
+  const lev = e.placePendingOrder(fresh, { pair: 'MAIZE-BEANS', side: 'long', type: 'limit', triggerPrice: 100, notionalUgx: 1_000_000, leverage: 5 });
+  assert.match(lev.error, /account age/);
+  const levOk = e.placePendingOrder(fresh, { pair: 'MAIZE-BEANS', side: 'long', type: 'limit', triggerPrice: 100, notionalUgx: 1_000_000, leverage: 2 });
+  assert.equal(levOk.error, undefined, levOk.error);
+});
+
+test('limit orders that can never fill are expired with a notice, not retried forever', () => {
+  const e = makeEngine();
+  const u = makeUser(e, 'ivan', 13_000_000);
+  // 60M notional at 5x needs 12M margin (placeable) but breaks the 20M exposure cap
+  const o = e.placePendingOrder(u, { pair: 'MAIZE-BEANS', side: 'long', type: 'limit', triggerPrice: 1e12, notionalUgx: 60_000_000, leverage: 5 });
+  assert.equal(o.error, undefined, o.error);
+  e.processOrders();
+  assert.equal(u.pendingOrders.length, 0, 'the impossible order is removed');
+  const tx = u.txs.find((x) => x.type === 'order_expired');
+  assert.ok(tx && /Max position size|exposure/.test(tx.note), 'the expiry is logged with the reason');
+  const note = (e.state.notifications || []).some((n) => n.userId === u.id && /cancelled/.test(n.message));
+  assert.ok(note, 'the user is notified about the cancelled order');
+});

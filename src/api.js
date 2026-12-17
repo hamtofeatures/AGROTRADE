@@ -798,6 +798,12 @@ class Api {
       const r = await this.verifyChallenge(body.challengeId, body.words, 'transfer');
       if (r.error) return this.bad(r.error, 401);
       if (!r.user || r.user.id !== me.id) return this.bad('Challenge does not match the logged-in account');
+      // The phrase must be the one of the wallet the money leaves from: a
+      // challenge issued for a secondary wallet cannot authorise a transfer
+      // from the currently connected one.
+      if (!r.challenge || !r.challenge.meta || r.challenge.meta.walletId !== me.activeWalletId) {
+        return this.bad('Confirm the transfer with the phrase of your currently connected wallet', 401);
+      }
       const raw = String(body.to || '').trim();
       const handle = raw.toLowerCase().replace(/^@/, '');
       const addr = raw.toUpperCase();
