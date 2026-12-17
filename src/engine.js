@@ -1350,11 +1350,32 @@ class Engine {
       s.treasury.balanceUgx = round(s.treasury.balanceUgx + fee, 2);
       realized = round(equity - fee, 2);
     }
-    user.balance = round(user.balance + pos.margin + realized, 2);
+    // realized (= equity) already contains the returned margin — adding
+    // pos.margin here again refunded every trader their margin twice on every
+    // close, minting free money on each round trip. Floor at zero: isolated
+    // margin means a gapped close can never cost the user more than the margin.
+    user.balance = round(user.balance + Math.max(0, realized), 2);
 
     if (!opts.bot && !String(user.id || '').startsWith('vault_')) {
       this.ensureRiskDay(user);
       user.realizedToday = round((user.realizedToday || 0) + (equity - pos.margin), 2);
+      // wash-trade tripwire: near-instant round trips inflate volume and
+      // leaderboard activity — recorded for moderation, not blocked (the
+      // round-trip fee cost is already a deterrent)
+      if (pos.openedAt && now() - pos.openedAt < 30_000) {
+        this.audit('trade_roundtrip', user.username, `${pos.pair} opened and closed within ${Math.round((now() - pos.openedAt) / 1000)}s`);
+      }
+      // referral XP is earned on the referee's FIRST completed trade, not on
+      // signup — otherwise scripts farm XP by creating accounts
+      if (user.referredBy && !user.refXpAwarded) {
+        const referrer = Object.values(s.users).find((x) => x.id === user.referredBy);
+        if (referrer) {
+          referrer.xp = (referrer.xp || 0) + REFERRAL_XP.referrer;
+          user.xp = (user.xp || 0) + REFERRAL_XP.referee;
+          user.refXpAwarded = true;
+          this.notifyUser(referrer, `AGROTRADE: @${user.username} completed their first trade. +${REFERRAL_XP.referrer} XP earned.`);
+        }
+      }
     }
     this.logTx(user, 'trade_close', realized, `Closed ${pos.side.toUpperCase()} ${pos.pair} PnL ${pnl >= 0 ? '+' : ''}${pnl.toFixed(0)} UGX`, { pnl: round(pnl, 2), pair: pos.pair });
 
@@ -1370,21 +1391,28 @@ class Engine {
     if (!m) return { error: 'Unknown market' };
     if (!this.marketOpen()) return { error: MARKET_CLOSED_MSG };
     if (type !== 'limit') return { error: 'Unsupported order type (use limit; attach SL/TP on positions)' };
-    const margin = round((Number(notionalUgx) || 0) / Math.max(1, Number(leverage) || 1), 2);
+    // clamp leverage BEFORE the margin check — an inflated raw value would
+    // shrink the margin requirement and slip past the balance check
+    const lev = Math.min(MAX_LEVERAGE, Math.max(1, Math.round(Number(leverage) || 1)));
+    const notional = Number(notionalUgx);
+    if (!Number.isFinite(notional) || notional <= 0) return { error: 'Invalid order size' };
+    const trigger = Number(triggerPrice);
+    if (!Number.isFinite(trigger) || trigger <= 0) return { error: 'Invalid trigger price' };
+    const margin = round(notional / lev, 2);
     if (margin < 1000) return { error: 'Minimum order value is 1,000 UGX' };
     if (user.balance < margin) return { error: 'Insufficient balance for margin' };
-    if (!triggerPrice || Number(triggerPrice) <= 0) return { error: 'Invalid trigger price' };
 
     user.pendingOrders = user.pendingOrders || [];
+    if (user.pendingOrders.length >= 30) return { error: 'Too many pending orders — cancel one first (max 30)' };
     const order = {
       id: newId('ord'),
       userId: user.id,
       pair,
       side: side === 'short' ? 'short' : 'long',
       type,
-      triggerPriceUgx: Number(triggerPrice),
-      notionalUgx: round(Number(notionalUgx) || 0, 2),
-      leverage: Math.min(MAX_LEVERAGE, Math.max(1, Number(leverage) || 1)),
+      triggerPriceUgx: trigger,
+      notionalUgx: round(notional, 2),
+      leverage: lev,
       createdAt: now(),
     };
     user.pendingOrders.push(order);
@@ -2759,11 +2787,11 @@ class Engine {
     const referrer = Object.values(this.state.users).find((u) => u.refCode === code);
     if (!referrer || referrer.id === newUser.id) return;
     newUser.referredBy = referrer.id;
-    referrer.xp = (referrer.xp || 0) + REFERRAL_XP.referrer;
-    newUser.xp = (newUser.xp || 0) + REFERRAL_XP.referee;
     referrer.refCount = (referrer.refCount || 0) + 1;
-    this.notifyUser(referrer, `AGROTRADE: @${newUser.username} joined with your invite code. +${REFERRAL_XP.referrer} XP earned — keep collecting for NFT rewards.`);
-    this.audit('referral', 'system', `@${referrer.username} invited @${newUser.username} (+${REFERRAL_XP.referrer} XP)`);
+    // XP is NOT awarded here: it is granted when the invited user completes
+    // their first real trade (see closePosition), so signup scripts earn nothing.
+    this.notifyUser(referrer, `AGROTRADE: @${newUser.username} joined with your invite code. You earn XP when they complete their first trade.`);
+    this.audit('referral', 'system', `@${referrer.username} invited @${newUser.username} (XP pending first trade)`);
   }
 
   notifyUser(user, message) {
