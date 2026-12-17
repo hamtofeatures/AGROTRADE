@@ -435,7 +435,7 @@ function enterApp() {
 
 /* ================= ROUTER ================= */
 
-const TAB_ROOTS = ['home', 'markets', 'trade', 'wallet', 'earn', 'account', 'more', 'admin', 'settings'];
+const TAB_ROOTS = ['home', 'markets', 'trade', 'wallet', 'chat', 'earn', 'account', 'more', 'admin', 'settings'];
 
 const TERMS_HTML = `
 <h4>1. Eligibility</h4><p>You must be 18 or older. One account per person.</p>
@@ -515,7 +515,7 @@ async function loadDoc(file, fallback, box) {
 }
 
 const TITLES = {
-  home: 'AGROTRADE', more: 'More', markets: 'Markets', trade: 'Trade', swap: 'Swap', wallet: 'Wallet', earn: 'Earn',
+  home: 'AGROTRADE', more: 'Account', chat: 'Chat', markets: 'Markets', trade: 'Trade', swap: 'Swap', wallet: 'Wallet', earn: 'Earn',
   account: 'Account', admin: 'Watchtower', settings: 'Account',
   leaderboard: 'Top traders', alerts: 'My price alerts',
   deposit: 'Add funds', receive: 'Receive money', withdraw: 'Withdraw', send: 'Send funds',
@@ -548,7 +548,7 @@ function syncStateFromRoute(r) {
     if (s0 === 'deposit') S.depMode = r.sub[1] === 'external' ? 'external' : null;
     if (s0 === 'send') S.sendMode = r.sub[1] === 'app' ? 'app' : null;
   }
-  if (r.tab === 'account' || r.tab === 'settings') S.settingsView = r.sub[0] || null;
+  if (r.tab === 'account' || r.tab === 'settings' || r.tab === 'chat') S.settingsView = r.tab === 'chat' ? 'community' : (r.sub[0] || null);
   if (r.tab === 'earn') S.earnView = ['liquidity', 'protect'].includes(r.sub[0]) ? r.sub[0] : null;
   if (r.tab === 'trade' && r.sub[0] && r.sub[0] !== 'swap' && S.markets.some((m) => m.id === r.sub[0])) {
     S.selectedPair = r.sub[0];
@@ -579,7 +579,14 @@ function updateChrome(r) {
     if (b.dataset.tab === S.tab) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   });
+  tickStatusClock();
 }
+
+function tickStatusClock() {
+  const el = $('#sb-clock');
+  if (el) el.textContent = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+}
+setInterval(tickStatusClock, 30000);
 
 window.addEventListener('hashchange', () => {
   if ($('#main-screen').classList.contains('hidden')) return;
@@ -602,7 +609,7 @@ function renderTab(tab, isUpdate = false) {
   else if (r.tab === 'wallet') view = viewWallet;
   else if (r.tab === 'earn') view = viewEarn;
   else if (r.tab === 'admin') view = viewAdmin;
-  else if (r.tab === 'account' || r.tab === 'settings') view = viewSettings;
+  else if (r.tab === 'account' || r.tab === 'settings' || r.tab === 'chat') view = viewSettings;
   else if (r.tab === 'home') view = viewHome;
   else if (r.tab === 'more') view = viewMore;
   else view = viewMarkets;
@@ -613,11 +620,11 @@ function renderTab(tab, isUpdate = false) {
 /* ================= HOME (demo overview) ================= */
 
 const HOME_CARD_COLORS = {
-  'MAIZE-BEANS': { color: '#34d399', cls: 'gcx-maize' },
-  'COFFEE-RICE': { color: '#f59e0b', cls: 'gcx-coffee' },
-  'SOYBEANS-RICE': { color: '#5b8cff', cls: 'gcx-soy' },
+  'MAIZE-BEANS': { color: '#34d399', gs: 'rgba(52, 211, 153, 0.18)', cls: 'gcx-maize' },
+  'COFFEE-RICE': { color: '#f59e0b', gs: 'rgba(245, 158, 11, 0.18)', cls: 'gcx-coffee' },
+  'SOYBEANS-RICE': { color: '#5b8cff', gs: 'rgba(91, 140, 255, 0.18)', cls: 'gcx-soy' },
 };
-const HOME_WALLET_THEME = { color: '#e879f9', cls: 'gcx-wallet' };
+const HOME_WALLET_THEME = { color: '#e879f9', gs: 'rgba(232, 121, 249, 0.18)', cls: 'gcx-wallet' };
 const HOME_ICONS = { MAIZE: '\u{1F33D}', COFFEE: '\u2615', SOYBEANS: '\u{1FAB8}', BEANS: '\u{1FAB8}', RICE: '\u{1F35A}', WHEAT: '\u{1F33E}' };
 let HOME_TICK = null;
 
@@ -652,7 +659,7 @@ function homeCards() {
     },
   };
   const markets = S.markets.slice(0, 3).map((m) => {
-    const theme = HOME_CARD_COLORS[m.id] || { color: '#34d399', cls: 'gcx-maize' };
+    const theme = HOME_CARD_COLORS[m.id] || { color: '#34d399', gs: 'rgba(52, 211, 153, 0.18)', cls: 'gcx-maize' };
     return {
       id: m.id, name: m.id, icon: HOME_ICONS[m.base] || '\u{1F4C8}', pair: m.id, ...theme,
       main: () => money(m.priceUgx),
@@ -722,17 +729,25 @@ function homeDrawRing(canvas, cards, activeIdx, state) {
 
 function viewHome(el, isUpdate) {
   homeStop();
-  const fresh = !isUpdate || el.dataset.hview !== '1';
-  if (fresh) {
+  if (!isUpdate || el.dataset.hview !== '1') {
     el.dataset.hview = '1';
+    delete el.dataset.hactive;
+    const closed = S.paused || (S.marketHours && S.marketHours.open === false);
+    const monthName = new Date().toLocaleString('en-US', { month: 'long' });
     el.innerHTML = `
       <div class="home-wrap">
         <div class="home-top">
-          <span class="home-hi">Overview</span>
-          <span class="home-cur glass-chip mono">${esc(cur())} \u25BE</span>
+          <div class="home-brand">
+            <img class="home-logo" src="/icon-512.png" alt="" />
+            <div class="home-brand-txt"><b>AGROTRADE</b><small>${esc(monthName)}</small></div>
+          </div>
+          <div class="home-top-r">
+            <span class="home-open glass-chip${closed ? ' closed' : ''}"><i class="pulse-dot" aria-hidden="true"></i>${closed ? 'Market Closed' : 'Market Open'}</span>
+            <span class="home-cur glass-chip mono">${esc(cur())} \u25BE</span>
+          </div>
         </div>
         <div class="home-ring-wrap">
-          <canvas id="dot-ring" width="496" height="496" aria-label="Portfolio allocation ring"></canvas>
+          <canvas id="dot-ring" width="488" height="488" aria-label="Portfolio allocation ring"></canvas>
           <div class="home-ring-center">
             <div id="ring-main" class="mono">\u2013</div>
             <div id="ring-sub" class="mono">Portfolio equity</div>
@@ -743,50 +758,64 @@ function viewHome(el, isUpdate) {
         <div class="glow-dots" id="glow-dots"></div>
         <div class="home-breakdown" id="home-breakdown"></div>
       </div>`;
+    let scrollTimer = null;
+    $('#glow-carousel').addEventListener('scroll', () => {
+      clearTimeout(scrollTimer);
+      scrollTimer = setTimeout(() => {
+        const track = $('#glow-carousel');
+        if (!track) return;
+        const center = track.scrollLeft + track.clientWidth / 2;
+        let best = 0, dist = Infinity;
+        track.querySelectorAll('[data-gc]').forEach((b) => {
+          const d = Math.abs(b.offsetLeft + b.clientWidth / 2 - center);
+          if (d < dist) { dist = d; best = Number(b.dataset.gc); }
+        });
+        if (best !== Number(el.dataset.hactive || 0)) homeSetActive(el, best, false);
+      }, 70);
+    });
   }
-  const cards = homeCards();
-  let active = Math.min(Number(el.dataset.hactive || 1), cards.length - 1);
-  const ringState = {};
+  if (!el.dataset.hactive) el.dataset.hactive = '1';
+  const ringState = el._ringState || (el._ringState = {});
   const ring = $('#dot-ring');
 
-  const paint = () => {
-    const cards2 = homeCards();
-    active = Math.min(active, cards2.length - 1);
-    const c = cards2[active];
+  const renderCarousel = () => {
+    const cs = homeCards();
+    const a = Math.min(Number(el.dataset.hactive), cs.length - 1);
+    el.dataset.hactive = String(a);
+    setHtml($('#glow-carousel'), cs.map((card, i) => `
+      <button class="glow-card ${card.cls}${i === a ? ' active' : ''}" data-gc="${i}">
+        <span class="gc-glow"></span><span class="gc-sheen"></span>
+        <span class="gc-head"><b class="gc-ic">${card.icon}</b>${esc(card.name)}</span>
+        <span class="gc-main mono">${card.main()}</span>
+        <span class="gc-sub mono">${esc(card.sub())}</span>
+      </button>`).join(''));
+    setHtml($('#glow-dots'), cs.map((_, i) => `<button data-gd="${i}" class="${i === a ? 'on' : ''}" aria-label="Card ${i + 1}"></button>`).join(''));
+    $('#glow-carousel').querySelectorAll('[data-gc]').forEach((b) => {
+      b.onclick = () => {
+        const idx = Number(b.dataset.gc);
+        const card = homeCards()[idx];
+        if (idx === Number(el.dataset.hactive) && card.pair) return go(`#/trade/${card.pair}`);
+        homeSetActive(el, idx, true);
+      };
+    });
+    $('#glow-dots').querySelectorAll('[data-gd]').forEach((b) => { b.onclick = () => homeSetActive(el, Number(b.dataset.gd), true); });
+  };
+
+  const paintBreakdown = () => {
+    const cs = homeCards();
+    const a = Math.min(Number(el.dataset.hactive), cs.length - 1);
+    const c = cs[a];
     const t = homeTotals();
     const rm = $('#ring-main'), rs = $('#ring-sub'), rp = $('#ring-pct');
     if (rm) rm.textContent = money(t.equity);
+    if (rs) rs.textContent = c.name;
     if (rp) {
       const up = t.pnl >= 0;
       rp.textContent = `${up ? '+' : '-'}${money(Math.abs(t.pnl))} PnL`;
       rp.style.color = up ? '#6ee7b7' : '#fca5a5';
     }
-    if (rs) rs.textContent = c.name;
-    const carousel = $('#glow-carousel');
-    if (carousel) {
-      setHtml(carousel, cards2.map((card, i) => `
-        <button class="glow-card ${card.cls}${i === active ? ' active' : ''}" data-gc="${i}">
-          <span class="gc-glow"></span><span class="gc-sheen"></span>
-          <span class="gc-head"><b class="gc-ic">${card.icon}</b>${esc(card.name)}</span>
-          <span class="gc-main mono">${card.main()}</span>
-          <span class="gc-sub mono">${esc(card.sub())}</span>
-        </button>`).join(''));
-      carousel.querySelectorAll('[data-gc]').forEach((b) => {
-        b.onclick = () => {
-          const idx = Number(b.dataset.gc);
-          const card = cards2[idx];
-          if (idx === active && card.pair) return go(`#/trade/${card.pair}`);
-          active = idx; el.dataset.hactive = idx; paint();
-          const target = carousel.querySelector(`[data-gc="${idx}"]`);
-          if (target) target.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
-        };
-      });
-    }
-    const dots = $('#glow-dots');
-    if (dots) {
-      setHtml(dots, cards2.map((_, i) => `<button data-gd="${i}" class="${i === active ? 'on' : ''}" aria-label="Card ${i + 1}"></button>`).join(''));
-      dots.querySelectorAll('[data-gd]').forEach((b) => { b.onclick = () => { active = Number(b.dataset.gd); el.dataset.hactive = active; paint(); }; });
-    }
+    document.documentElement.style.setProperty('--active-glow', c.color);
+    document.documentElement.style.setProperty('--active-glow-soft', c.gs);
     const bd = $('#home-breakdown');
     if (bd) {
       bd.className = `home-breakdown ${c.cls}`;
@@ -796,19 +825,31 @@ function viewHome(el, isUpdate) {
           <span class="bd-r"><b class="mono">${esc(r.right)}</b><small>${esc(r.rsub)}</small></span>
         </div>`).join(''));
     }
-    document.documentElement.style.setProperty('--active-glow', c.color);
-    homeDrawRing(ring, cards2, active, ringState);
+    homeDrawRing(ring, cs, a, ringState);
   };
 
-  paint();
+  function homeSetActive(box, idx, scroll) {
+    const cs = homeCards();
+    box.dataset.hactive = String(Math.min(idx, cs.length - 1));
+    document.querySelectorAll('#glow-carousel .glow-card').forEach((n, i) => n.classList.toggle('active', i === idx));
+    document.querySelectorAll('#glow-dots [data-gd]').forEach((n, i) => n.classList.toggle('on', i === idx));
+    paintBreakdown();
+    if (scroll) {
+      const target = $('#glow-carousel')?.querySelector(`[data-gc="${idx}"]`);
+      if (target) target.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+  }
+
+  renderCarousel();
+  paintBreakdown();
   const raf = () => {
     if (!$('#dot-ring') || S.tab !== 'home') return;
-    homeDrawRing($('#dot-ring'), homeCards(), active, ringState);
+    const cs = homeCards();
+    homeDrawRing($('#dot-ring'), cs, Math.min(Number(el.dataset.hactive), cs.length - 1), ringState);
     requestAnimationFrame(raf);
   };
   requestAnimationFrame(raf);
-  homeStop();
-  HOME_TICK = setInterval(() => { if (S.tab === 'home' && $('#dot-ring')) paint(); else homeStop(); }, 2500);
+  HOME_TICK = setInterval(() => { if (S.tab === 'home' && $('#dot-ring')) paintBreakdown(); else homeStop(); }, 2500);
 }
 
 /* ================= MORE (demo hub) ================= */
