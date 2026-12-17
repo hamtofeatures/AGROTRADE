@@ -1108,3 +1108,88 @@ body {
 
 /* auth + welcome screens sit on the same glass language */
 .auth-card { background: color-mix(in srgb, var(--panel) 88%, transparent); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
+
+/* ==========================================================================
+   8. Demo app shell — home ring, glow-card carousel, 4-tab nav, More hub
+   ========================================================================== */
+
+/* --- bottom nav: demo's 4-button bar --- */
+.tabs { padding-bottom: max(env(safe-area-inset-bottom, 0px), 10px); }
+.tab { gap: 4px; min-height: 56px; position: relative; }
+.tab .tab-ic { width: 22px; height: 22px; transition: transform 0.2s ease; }
+.tab[aria-current="page"] .tab-ic { transform: scale(1.12); filter: drop-shadow(0 0 8px color-mix(in srgb, var(--green) 65%, transparent)); }
+
+/* --- home screen --- */
+.home-wrap { display: flex; flex-direction: column; gap: 14px; padding-bottom: 8px; }
+.home-top { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 0; }
+.home-hi { font-size: 15px; font-weight: 800; color: var(--strong); letter-spacing: -0.01em; }
+.glass-chip { background: var(--glass); border: 1px solid var(--glass-line); border-radius: 9999px; padding: 5px 10px; font-size: 11px; font-weight: 700; color: var(--text); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
+
+.home-ring-wrap { position: relative; display: flex; align-items: center; justify-content: center; margin: 2px auto 0; width: 248px; height: 248px; }
+#dot-ring { width: 248px; height: 248px; }
+.home-ring-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0 34px; pointer-events: none; }
+.home-ring-center #ring-main { font-size: 27px; font-weight: 800; letter-spacing: -0.03em; color: var(--strong); line-height: 1; }
+.home-ring-center #ring-sub { font-size: 11px; color: var(--muted); font-weight: 600; margin-top: 7px; }
+.home-ring-center #ring-pct { font-size: 10px; font-weight: 700; margin-top: 8px; padding: 3px 8px; border-radius: 9999px; background: rgba(255, 255, 255, 0.1); }
+
+/* swipeable glow cards */
+.glow-carousel { display: flex; gap: 14px; overflow-x: auto; scroll-snap-type: x mandatory; padding: 6px calc(50% - 102px) 10px; scrollbar-width: none; }
+.glow-carousel::-webkit-scrollbar { display: none; }
+.glow-card {
+  flex: 0 0 204px; height: 186px; scroll-snap-align: center; border-radius: 28px;
+  position: relative; overflow: hidden; padding: 18px; cursor: pointer; text-align: left;
+  display: flex; flex-direction: column; justify-content: space-between;
+  border: 1px solid rgba(255, 255, 255, 0.11); background: var(--panel); color: var(--text);
+  opacity: 0.48; transform: scale(0.9); user-select: none;
+  transition: transform 0.35s cubic-bezier(.22,1,.36,1), opacity 0.35s ease, border-color 0.35s ease;
+}
+.glow-card.active { opacity: 1; transform: scale(1); border-color: rgba(255, 255, 255, 0.24); }
+.glow-card .gc-glow { position: absolute; left: -12%; right: -12%; bottom: -24%; height: 68%; border-radius: 50%; filter: blur(22px); opacity: 0.88; background: var(--gl); pointer-events: none; }
+.glow-card .gc-sheen { position: absolute; inset: 0; background: linear-gradient(160deg, rgba(255,255,255,0.12) 0%, transparent 40%); pointer-events: none; }
+.glow-card .gc-head { position: relative; z-index: 1; display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; letter-spacing: 0.02em; color: var(--strong); }
+.glow-card .gc-ic { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 8px; background: rgba(255,255,255,0.15); font-size: 12px; font-weight: 400; }
+.glow-card .gc-main { position: relative; z-index: 1; font-size: 26px; font-weight: 800; letter-spacing: -0.03em; color: var(--strong); line-height: 1; }
+.glow-card .gc-sub { position: relative; z-index: 1; font-size: 11px; font-weight: 600; color: rgba(255,255,255,0.85); }
+.glow-dots { display: flex; align-items: center; justify-content: center; gap: 6px; }
+.glow-dots button { width: 6px; height: 6px; border-radius: 9999px; background: rgba(255,255,255,0.25); border: 0; padding: 0; transition: all 0.3s ease; }
+.glow-dots button.on { width: 20px; background: var(--strong); }
+
+/* breakdown rows synced to the active card */
+.home-breakdown { display: flex; flex-direction: column; gap: 10px; padding: 0 4px; }
+.bd-row { display: flex; align-items: center; justify-content: space-between; background: var(--glass); border: 1px solid var(--glass-line); border-radius: 18px; padding: 12px 16px; backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
+.bd-l b, .bd-r b { display: block; font-size: 12px; font-weight: 650; color: var(--strong); }
+.bd-l small, .bd-r small { display: block; font-size: 10px; color: var(--muted); margin-top: 2px; }
+.bd-r { text-align: right; }
+
+/* --- More hub --- */
+.more-wrap { display: flex; flex-direction: column; gap: 4px; padding-bottom: 8px; }
+.more-hero { padding: 18px; }
+.more-hero .logo-row { font-size: 17px; font-weight: 800; color: var(--strong); }
+.more-hero .sub { margin-top: 4px; }
+.more-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 14px; }
+.more-stats div { background: var(--glass); border: 1px solid var(--glass-line); border-radius: 14px; padding: 10px 8px; text-align: center; }
+.more-stats b { display: block; font-size: 13px; color: var(--strong); }
+.more-stats small { font-size: 9.5px; color: var(--muted); }
+.more-sec-h { margin: 14px 4px 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.more-list { padding: 4px; }
+.more-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 10px; background: none; border: 0; border-radius: 14px; cursor: pointer; text-align: left; }
+.more-row:active { background: var(--panel-2); }
+.more-ic { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 12px; background: var(--active-bg); color: var(--green); flex: 0 0 auto; }
+.more-txt { flex: 1; min-width: 0; }
+.more-txt b { display: block; font-size: 13.5px; font-weight: 650; color: var(--strong); }
+.more-txt small { display: block; font-size: 11px; color: var(--muted); margin-top: 1px; }
+.more-arrow { color: var(--muted); font-size: 20px; line-height: 1; }
+
+@media (min-width: 760px) {
+  .home-wrap, .more-wrap { max-width: 520px; margin: 0 auto; }
+}
+
+/* per-card themes for the home carousel and breakdown (no inline styles: CSP) */
+.gcx-maize  { --gc: #34d399; --gs: rgba(52, 211, 153, 0.22); --gl: linear-gradient(180deg, rgba(16,185,129,0) 0%, rgba(5,150,105,0.6) 45%, #6ee7b7 100%); --gaccent: #34d399; }
+.gcx-coffee { --gc: #f59e0b; --gs: rgba(245, 158, 11, 0.22); --gl: linear-gradient(180deg, rgba(245,158,11,0) 0%, rgba(234,88,12,0.55) 45%, #fde047 100%); --gaccent: #f59e0b; }
+.gcx-soy    { --gc: #5b8cff; --gs: rgba(91, 140, 255, 0.24); --gl: linear-gradient(180deg, rgba(59,130,246,0) 0%, rgba(29,78,216,0.65) 45%, #93c5fd 100%); --gaccent: #5b8cff; }
+.gcx-wallet { --gc: #e879f9; --gs: rgba(232, 121, 249, 0.22); --gl: linear-gradient(180deg, rgba(192,38,211,0) 0%, rgba(162,28,175,0.6) 45%, #f5d0fe 100%); --gaccent: #e879f9; }
+.home-breakdown.gcx-maize  .bd-r small { color: #34d399; }
+.home-breakdown.gcx-coffee .bd-r small { color: #f59e0b; }
+.home-breakdown.gcx-soy    .bd-r small { color: #5b8cff; }
+.home-breakdown.gcx-wallet .bd-r small { color: #e879f9; }

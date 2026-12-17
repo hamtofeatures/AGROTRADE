@@ -420,7 +420,7 @@ function enterApp() {
   const admin = S.user?.role === 'admin';
   document.querySelectorAll('.tab').forEach((b) => {
     const t = b.dataset.tab;
-    if (admin && ['markets', 'trade', 'wallet', 'earn'].includes(t)) b.classList.add('hidden');
+    if (admin && ['home', 'markets', 'trade', 'wallet', 'earn'].includes(t)) b.classList.add('hidden');
     else if (!admin && t === 'admin') b.classList.add('hidden');
     else b.classList.remove('hidden');
   });
@@ -429,13 +429,13 @@ function enterApp() {
   applyMarketSnapshot(loadMarketSnapshot(), navigator.onLine === false);
   refreshMe();
   refreshMarkets();
-  if (!location.hash || location.hash === '#') history.replaceState(null, '', admin ? '#/admin' : '#/markets');
+  if (!location.hash || location.hash === '#') history.replaceState(null, '', admin ? '#/admin' : '#/home');
   renderTab(currentRoute().tab, false);
 }
 
 /* ================= ROUTER ================= */
 
-const TAB_ROOTS = ['markets', 'trade', 'wallet', 'earn', 'account', 'admin', 'settings'];
+const TAB_ROOTS = ['home', 'markets', 'trade', 'wallet', 'earn', 'account', 'more', 'admin', 'settings'];
 
 const TERMS_HTML = `
 <h4>1. Eligibility</h4><p>You must be 18 or older. One account per person.</p>
@@ -515,7 +515,7 @@ async function loadDoc(file, fallback, box) {
 }
 
 const TITLES = {
-  markets: 'Markets', trade: 'Trade', swap: 'Swap', wallet: 'Wallet', earn: 'Earn',
+  home: 'AGROTRADE', more: 'More', markets: 'Markets', trade: 'Trade', swap: 'Swap', wallet: 'Wallet', earn: 'Earn',
   account: 'Account', admin: 'Watchtower', settings: 'Account',
   leaderboard: 'Top traders', alerts: 'My price alerts',
   deposit: 'Add funds', receive: 'Receive money', withdraw: 'Withdraw', send: 'Send funds',
@@ -526,9 +526,9 @@ const TITLES = {
 };
 
 function currentRoute() {
-  const h = location.hash || '#/markets';
+  const h = location.hash || '#/home';
   const seg = h.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
-  const tab = TAB_ROOTS.includes(seg[0]) ? seg[0] : 'markets';
+  const tab = TAB_ROOTS.includes(seg[0]) ? seg[0] : 'home';
   return { tab, sub: seg.slice(1) };
 }
 
@@ -588,7 +588,7 @@ window.addEventListener('hashchange', () => {
 
 function renderTab(tab, isUpdate = false) {
   const r = currentRoute();
-  if (S.user?.role === 'admin' && ['markets', 'trade', 'wallet', 'earn'].includes(r.tab)) return setTab('admin');
+  if (S.user?.role === 'admin' && ['home', 'markets', 'trade', 'wallet', 'earn'].includes(r.tab)) return setTab('admin');
   if (tab && tab !== r.tab && tab !== 'settings') return setTab(tab);
   syncStateFromRoute(r);
   updateChrome(r);
@@ -603,9 +603,264 @@ function renderTab(tab, isUpdate = false) {
   else if (r.tab === 'earn') view = viewEarn;
   else if (r.tab === 'admin') view = viewAdmin;
   else if (r.tab === 'account' || r.tab === 'settings') view = viewSettings;
+  else if (r.tab === 'home') view = viewHome;
+  else if (r.tab === 'more') view = viewMore;
   else view = viewMarkets;
   view(el, isUpdate);
   el.scrollTop = isUpdate ? scroll : 0;
+}
+
+/* ================= HOME (demo overview) ================= */
+
+const HOME_CARD_COLORS = {
+  'MAIZE-BEANS': { color: '#34d399', cls: 'gcx-maize' },
+  'COFFEE-RICE': { color: '#f59e0b', cls: 'gcx-coffee' },
+  'SOYBEANS-RICE': { color: '#5b8cff', cls: 'gcx-soy' },
+};
+const HOME_WALLET_THEME = { color: '#e879f9', cls: 'gcx-wallet' };
+const HOME_ICONS = { MAIZE: '\u{1F33D}', COFFEE: '\u2615', SOYBEANS: '\u{1FAB8}', BEANS: '\u{1FAB8}', RICE: '\u{1F35A}', WHEAT: '\u{1F33E}' };
+let HOME_TICK = null;
+
+function homePositions() {
+  return S.practice ? (S.user?.paper?.positions || []) : (S.user?.positions || []);
+}
+
+function homeTotals() {
+  let pnl = 0, margin = 0;
+  for (const p of homePositions()) {
+    const m = S.markets.find((x) => x.id === p.pair);
+    const px = m ? m.priceUgx : p.entryUgx;
+    pnl += p.side === 'long' ? p.qtyBase * (px - p.entryUgx) : p.qtyBase * (p.entryUgx - px);
+    margin += p.margin || 0;
+  }
+  const balance = S.user?.demo ? (S.user?.paper?.balance || 0) : (S.user?.balance || 0);
+  return { balance, margin, pnl, equity: balance + margin + pnl, count: homePositions().length };
+}
+
+function homeCards() {
+  const wallet = {
+    id: 'wallet', name: 'Wallet cash', icon: '\u25C8', pair: null,
+    ...HOME_WALLET_THEME,
+    main: () => money(homeTotals().balance),
+    sub: () => S.hideBalance ? 'hidden' : fmtUgx(homeTotals().balance),
+    rows: () => {
+      const t = homeTotals();
+      return [
+        { left: 'Available cash', sub: 'Connected wallet', right: money(t.balance), rsub: S.user?.demo ? 'practice money' : 'instant' },
+        { left: 'In open trades', sub: `${t.count} position${t.count === 1 ? '' : 's'}`, right: money(t.margin), rsub: 'isolated margin' },
+      ];
+    },
+  };
+  const markets = S.markets.slice(0, 3).map((m) => {
+    const theme = HOME_CARD_COLORS[m.id] || { color: '#34d399', cls: 'gcx-maize' };
+    return {
+      id: m.id, name: m.id, icon: HOME_ICONS[m.base] || '\u{1F4C8}', pair: m.id, ...theme,
+      main: () => money(m.priceUgx),
+      sub: () => `${moneyNum(m.priceUgx)} / unit`,
+      rows: () => {
+        const mine = homePositions().filter((p) => p.pair === m.id);
+        const exposure = mine.reduce((a, p) => a + (p.margin || 0), 0);
+        const up = (m.change24h || 0) >= 0;
+        return [
+          { left: `${m.base} / ${m.quote}`, sub: 'Cash-settled pair', right: money(m.priceUgx), rsub: `${up ? '+' : ''}${(m.change24h || 0).toFixed(2)}% 24h` },
+          { left: 'Your exposure', sub: mine.length ? `${mine[0].side === 'long' ? 'Long' : 'Short'} \u00B7 isolated` : 'No open position', right: money(exposure), rsub: mine.length ? 'Active' : 'Tap to trade' },
+        ];
+      },
+    };
+  });
+  return [markets[0], wallet, ...markets.slice(1)].filter(Boolean);
+}
+
+function homeStop() {
+  if (HOME_TICK) { clearInterval(HOME_TICK); HOME_TICK = null; }
+}
+
+function homeDrawRing(canvas, cards, activeIdx, state) {
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height, cx = W / 2, cy = H / 2;
+  ctx.clearRect(0, 0, W, H);
+  if (!state.dots) {
+    state.dots = [];
+    [{ r: 78, count: 44, size: 1.5 }, { r: 90, count: 54, size: 1.7 }, { r: 102, count: 64, size: 1.9 }, { r: 114, count: 72, size: 1.5 }].forEach((ring, ri) => {
+      for (let i = 0; i < ring.count; i++) {
+        const baseAngle = (i / ring.count) * Math.PI * 2 - Math.PI / 2;
+        state.dots.push({
+          angle: baseAngle + Math.cos(i * 5.7 + ri * 2.2) * 0.025,
+          r: ring.r + Math.sin(i * 7.3 + ri * 3.1) * 3.2,
+          size: ring.size + Math.sin(i * 3.3) * 0.35,
+          phase: i * 0.4 + ri,
+        });
+      }
+    });
+  }
+  const total = cards.reduce((a, c) => a + 1, 0);
+  const bounds = cards.map((c, i) => ({ start: i / total, end: (i + 1) / total, color: c.color }));
+  const active = bounds[Math.min(activeIdx, bounds.length - 1)];
+  state.pulse = (state.pulse || 0) + 0.045;
+  state.spin = (state.spin || 0) + 0.0065;
+  for (let i = 0; i < state.dots.length; i++) {
+    const d = state.dots[i];
+    const a = d.angle + state.spin * (i % 4 === 0 ? -0.55 : 1);
+    const norm = ((a + Math.PI / 2) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) / (Math.PI * 2);
+    const inActive = norm >= active.start && norm < active.end;
+    const breath = 0.85 + 0.15 * Math.sin(state.pulse + d.phase);
+    const rNow = d.r + Math.sin(state.pulse * 0.65 + d.phase) * 2.2;
+    const x = cx + Math.cos(a) * (rNow * 2);
+    const y = cy + Math.sin(a) * (rNow * 2);
+    if (inActive) {
+      ctx.beginPath(); ctx.arc(x, y, d.size * 3.2 * breath, 0, Math.PI * 2);
+      ctx.fillStyle = active.color + '44'; ctx.fill();
+      ctx.beginPath(); ctx.arc(x, y, d.size * 2.0 * breath, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff'; ctx.shadowColor = active.color; ctx.shadowBlur = 14; ctx.fill(); ctx.shadowBlur = 0;
+    } else {
+      ctx.beginPath(); ctx.arc(x, y, d.size * 1.4, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(255,255,255,${0.22 + 0.08 * breath})`; ctx.fill();
+    }
+  }
+}
+
+function viewHome(el, isUpdate) {
+  homeStop();
+  const fresh = !isUpdate || el.dataset.hview !== '1';
+  if (fresh) {
+    el.dataset.hview = '1';
+    el.innerHTML = `
+      <div class="home-wrap">
+        <div class="home-top">
+          <span class="home-hi">Overview</span>
+          <span class="home-cur glass-chip mono">${esc(cur())} \u25BE</span>
+        </div>
+        <div class="home-ring-wrap">
+          <canvas id="dot-ring" width="496" height="496" aria-label="Portfolio allocation ring"></canvas>
+          <div class="home-ring-center">
+            <div id="ring-main" class="mono">\u2013</div>
+            <div id="ring-sub" class="mono">Portfolio equity</div>
+            <div id="ring-pct" class="mono">\u2013</div>
+          </div>
+        </div>
+        <div class="glow-carousel" id="glow-carousel"></div>
+        <div class="glow-dots" id="glow-dots"></div>
+        <div class="home-breakdown" id="home-breakdown"></div>
+      </div>`;
+  }
+  const cards = homeCards();
+  let active = Math.min(Number(el.dataset.hactive || 1), cards.length - 1);
+  const ringState = {};
+  const ring = $('#dot-ring');
+
+  const paint = () => {
+    const cards2 = homeCards();
+    active = Math.min(active, cards2.length - 1);
+    const c = cards2[active];
+    const t = homeTotals();
+    const rm = $('#ring-main'), rs = $('#ring-sub'), rp = $('#ring-pct');
+    if (rm) rm.textContent = money(t.equity);
+    if (rp) {
+      const up = t.pnl >= 0;
+      rp.textContent = `${up ? '+' : '-'}${money(Math.abs(t.pnl))} PnL`;
+      rp.style.color = up ? '#6ee7b7' : '#fca5a5';
+    }
+    if (rs) rs.textContent = c.name;
+    const carousel = $('#glow-carousel');
+    if (carousel) {
+      setHtml(carousel, cards2.map((card, i) => `
+        <button class="glow-card ${card.cls}${i === active ? ' active' : ''}" data-gc="${i}">
+          <span class="gc-glow"></span><span class="gc-sheen"></span>
+          <span class="gc-head"><b class="gc-ic">${card.icon}</b>${esc(card.name)}</span>
+          <span class="gc-main mono">${card.main()}</span>
+          <span class="gc-sub mono">${esc(card.sub())}</span>
+        </button>`).join(''));
+      carousel.querySelectorAll('[data-gc]').forEach((b) => {
+        b.onclick = () => {
+          const idx = Number(b.dataset.gc);
+          const card = cards2[idx];
+          if (idx === active && card.pair) return go(`#/trade/${card.pair}`);
+          active = idx; el.dataset.hactive = idx; paint();
+          const target = carousel.querySelector(`[data-gc="${idx}"]`);
+          if (target) target.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        };
+      });
+    }
+    const dots = $('#glow-dots');
+    if (dots) {
+      setHtml(dots, cards2.map((_, i) => `<button data-gd="${i}" class="${i === active ? 'on' : ''}" aria-label="Card ${i + 1}"></button>`).join(''));
+      dots.querySelectorAll('[data-gd]').forEach((b) => { b.onclick = () => { active = Number(b.dataset.gd); el.dataset.hactive = active; paint(); }; });
+    }
+    const bd = $('#home-breakdown');
+    if (bd) {
+      bd.className = `home-breakdown ${c.cls}`;
+      setHtml(bd, c.rows().map((r) => `
+        <div class="bd-row">
+          <span class="bd-l"><b>${esc(r.left)}</b><small>${esc(r.sub)}</small></span>
+          <span class="bd-r"><b class="mono">${esc(r.right)}</b><small>${esc(r.rsub)}</small></span>
+        </div>`).join(''));
+    }
+    document.documentElement.style.setProperty('--active-glow', c.color);
+    homeDrawRing(ring, cards2, active, ringState);
+  };
+
+  paint();
+  const raf = () => {
+    if (!$('#dot-ring') || S.tab !== 'home') return;
+    homeDrawRing($('#dot-ring'), homeCards(), active, ringState);
+    requestAnimationFrame(raf);
+  };
+  requestAnimationFrame(raf);
+  homeStop();
+  HOME_TICK = setInterval(() => { if (S.tab === 'home' && $('#dot-ring')) paint(); else homeStop(); }, 2500);
+}
+
+/* ================= MORE (demo hub) ================= */
+
+function viewMore(el, isUpdate) {
+  if (isUpdate && el.dataset.mview === 'hub') return;
+  el.dataset.mview = 'hub';
+  el.dataset.tabMatch = '1';
+  const admin = S.user?.role === 'admin';
+  const row = (icon, label, sub, route) => `
+    <button class="more-row" data-go="${route}">
+      <span class="more-ic">${ic(icon, 20)}</span>
+      <span class="more-txt"><b>${esc(label)}</b><small>${esc(sub)}</small></span>
+      <span class="more-arrow">\u203A</span>
+    </button>`;
+  el.innerHTML = `
+    <div class="more-wrap">
+      <div class="more-hero card">
+        <div class="logo logo-row"><img class="logo-ic" src="/icon-512.png" alt="" />AGROTRADE</div>
+        <p class="sub">Trade crop prices. No delivery.</p>
+        <div class="more-stats">
+          <div><b class="mono">${homePositions().length}</b><small>open positions</small></div>
+          <div><b class="mono">${S.markets.length}</b><small>markets</small></div>
+          <div><b class="mono">${S.user?.demo ? 'Demo' : (S.user?.kycStatus === 'approved' ? 'Verified' : 'Basic')}</b><small>account tier</small></div>
+        </div>
+      </div>
+      ${admin ? `
+      <div class="more-sec-h">Oversight</div>
+      <div class="more-list card">${row('shield', 'Watchtower', 'Admin oversight console', '#/admin')}</div>
+      ` : `
+      <div class="more-sec-h">Trade</div>
+      <div class="more-list card">
+        ${row('chart', 'Markets', 'Prices, movers and watchlist', '#/markets')}
+        ${row('swap', 'Swap', 'Instant commodity swap', '#/trade/swap')}
+      </div>
+      <div class="more-sec-h">Earn</div>
+      <div class="more-list card">
+        ${row('drop', 'Liquidity pools', 'Earn from trading fees', '#/earn/liquidity')}
+        ${row('shield', 'Price protection', 'Insure your harvest income', '#/earn/protect')}
+      </div>
+      <div class="more-sec-h">Discover</div>
+      <div class="more-list card">
+        ${row('trophy', 'Top traders', 'Monthly leaderboard', '#/markets/leaderboard')}
+        ${row('bell', 'Price alerts', 'Your alert rules', '#/markets/alerts')}
+      </div>
+      `}
+      <div class="more-sec-h">Account</div>
+      <div class="more-list card">
+        ${row('user', 'Account & security', S.user?.username ? `@${S.user.username}` : 'Profile, KYC, settings', '#/account')}
+      </div>
+    </div>`;
+  el.querySelectorAll('[data-go]').forEach((b) => { b.onclick = () => go(b.dataset.go); });
 }
 
 /* ================= MARKETS ================= */
