@@ -1400,9 +1400,15 @@ class Engine {
     if (!Number.isFinite(trigger) || trigger <= 0) return { error: 'Invalid trigger price' };
     const margin = round(notional / lev, 2);
     if (margin < 1000) return { error: 'Minimum order value is 1,000 UGX' };
-    if (user.balance < margin) return { error: 'Insufficient balance for margin' };
-
+    const maxLev = this.riskStatus(user).maxLeverage;
+    if (lev > maxLev) return { error: `Your account age allows max ${maxLev}x leverage` };
     user.pendingOrders = user.pendingOrders || [];
+    // Pending limit orders collectively reserve margin + fees: N orders can
+    // never promise more money than the balance actually holds.
+    const feeBps = TRADING_FEE_BPS + LP_FEE_BPS;
+    const need = round(margin + notional * feeBps / 10_000, 2);
+    const committed = round(user.pendingOrders.reduce((a, o) => a + o.notionalUgx / o.leverage + o.notionalUgx * feeBps / 10_000, 0), 2);
+    if (user.balance < round(need + committed, 2)) return { error: 'Insufficient balance for this order plus the margin already reserved by your pending orders' };
     if (user.pendingOrders.length >= 30) return { error: 'Too many pending orders — cancel one first (max 30)' };
     const order = {
       id: newId('ord'),
@@ -2289,10 +2295,27 @@ class Engine {
   // Internal user-to-user payout. Amounts are UGX internally; the sender pays
   // from the active trading wallet, the receiver is credited on their active
   // trading wallet. Phrase verification happens in the API layer via challenge.
+  // Daily transfer total for the EAT day: transfers count against the same
+  // daily ceiling as withdrawals, so a compromised account cannot shuttle
+  // money out account-to-account past the tier cap.
+  dailyTransfersUgx(user) {
+    const EAT_MS = 3 * 3_600_000;
+    const dayStart = Math.floor((Date.now() + EAT_MS) / 86_400_000) * 86_400_000 - EAT_MS;
+    return round((user.txs || []).filter((x) => x.type === 'transfer_out' && (x.t || 0) >= dayStart).reduce((a, x) => a + Math.abs(x.amount || 0), 0), 2);
+  }
+
   transferToUser(fromUser, toUser, amountUgx) {
     if (fromUser.demo || toUser.demo) return { error: 'Transfers only work between real accounts' };
     if (!(amountUgx > 0)) return { error: 'Enter an amount to send' };
     if (amountUgx < 500) return { error: 'Minimum transfer is 500 UGX' };
+    const holdFrom = Math.max(fromUser.firstDepositAt || 0, fromUser.credentialsChangedAt || 0);
+    if (holdFrom && now() - holdFrom < WITHDRAWAL_HOLD_HOURS * 3_600_000) {
+      return { error: `For your security, transfers unlock ${WITHDRAWAL_HOLD_HOURS} hours after your first deposit or a credential change` };
+    }
+    const cap = this.kycLimitUgx(fromUser, 'withdraw');
+    if (this.dailyFlowUgx(fromUser, 'withdraw') + this.dailyTransfersUgx(fromUser) + amountUgx > cap) {
+      return { error: `Daily transfer + withdrawal limit for your verification level is ${fmtFee(cap)} UGX. Verify your ID in the Wallet tab to raise it.` };
+    }
     if (fromUser.balance < amountUgx) return { error: 'Not enough money in the connected wallet' };
     fromUser.balance = round(fromUser.balance - amountUgx, 2);
     toUser.balance = round(toUser.balance + amountUgx, 2);
@@ -2982,8 +3005,14 @@ class Engine {
         const hit = (o.side === 'long' && price <= o.triggerPriceUgx) || (o.side === 'short' && price >= o.triggerPriceUgx);
         if (hit && !s.paused && this.marketOpen()) {
           const r = this.executeMarketOrder(user, o.pair, o.side, o.notionalUgx, o.leverage, {});
-          if (r.error) remaining.push(o);
-          else {
+          if (r.error && /Insufficient|Max |exposure|leverage|Daily loss limit/.test(r.error)) {
+            // hard limit: the order can never fill — expire it instead of
+            // silently retrying every tick forever
+            user.txs.unshift({ seq: s.txSeq++, type: 'order_expired', amount: 0, note: `LIMIT ${o.side} ${o.pair} cancelled: ${r.error}`, t: now() }); this._relPush('ledger', { ...user.txs[0], userId: user.id });
+            this.notifyUser(user, `AGROTRADE: your pending ${o.side} order on ${o.pair} was cancelled — ${r.error}`);
+          } else if (r.error) {
+            remaining.push(o);
+          } else {
             user.txs.unshift({ seq: s.txSeq++, type: 'order_filled', amount: 0, note: `LIMIT ${o.side} ${o.pair} filled @ ${price.toFixed(2)} UGX`, t: now() }); this._relPush('ledger', { ...user.txs[0], userId: user.id });
           }
         } else {
