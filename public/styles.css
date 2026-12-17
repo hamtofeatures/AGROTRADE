@@ -1250,10 +1250,6 @@ body {
   .phone-aura { display: block; }
   .shell-body, .tabs, .shell-head { position: relative; z-index: 1; }
 }
-@media (min-width: 900px) and (max-width: 1099px) {
-  .tabs { position: sticky; bottom: 0; left: auto; right: auto; transform: none; width: auto; max-width: none; }
-  #main-screen { padding-bottom: 0; }
-}
 @media (min-width: 1100px) {
   .statusbar, .phone-aura { display: none; }
 }
@@ -1349,4 +1345,22 @@ body[data-tab="home"] .shell-head { display: none; }
 
   .sheet { background: #ffffff; border-top-color: var(--line); }
   .btn.dark { background: rgba(15, 23, 42, 0.08); border-color: rgba(15, 23, 42, 0.2); }
+}
+
+/* ==========================================================================
+   11. Bottom nav never moves — fixed to the viewport bottom on phone widths
+   (the desktop sidebar layout at >=1100px is untouched)
+   ========================================================================== */
+@media (max-width: 1099px) {
+  .tabs {
+    position: fixed;
+    bottom: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 100%;
+    max-width: 414px;
+    z-index: 40;
+  }
+  #main-screen { padding-bottom: 0; }
+  .shell-body { padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
 }
