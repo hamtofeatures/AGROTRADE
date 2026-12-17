@@ -615,6 +615,11 @@ class Api {
 
     // ----- markets (public) -----
     if (method === 'GET' && path === '/api/markets') {
+      // per-IP throttle: the SSE stream is the intended live feed, polling
+      // this endpoint in a tight loop is signal-scraping
+      if (!this.rateLimit(`mkt:${this.ip(req)}`, 120, 60_000)) {
+        return { status: 429, json: { error: 'Too many price requests — use /api/stream' } };
+      }
       const markets = Object.values(s.markets).map((m) => {
         const price = this.engine.midUgx(m);
         const change24h = m.dayOpenUgx ? ((price - m.dayOpenUgx) / m.dayOpenUgx) * 100 : 0;
@@ -1058,6 +1063,15 @@ class Api {
     }
 
     // ----- trading -----
+    // per-user throttle on every trade/order/swap/intent action: blocks bot
+    // loops that hammer fills to swing inventory skew or inflate volume
+    if (me && method === 'POST' && (path === '/api/positions' || path === '/api/orders' || path === '/api/swap'
+      || (seg[1] === 'positions' && (seg[3] === 'close' || seg[3] === 'protect'))
+      || path === '/api/intents/execute' || (seg[1] === 'intents' && seg[3] === 'cancel'))) {
+      if (!this.rateLimit(`trade:${me.id}`, 30, 60_000)) {
+        return this.bad('Too many trade actions — slow down', 429);
+      }
+    }
     if (method === 'POST' && path === '/api/positions' && me) {
       const r = this.engine.executeMarketOrder(me, body.pair, body.side === 'short' ? 'short' : 'long', body.notionalUgx, body.leverage, {
         stopLoss: body.stopLoss || null,
@@ -1103,6 +1117,9 @@ class Api {
       return q.error ? this.bad(q.error) : this.ok(q);
     }
     if (method === 'POST' && path === '/api/protect/buy' && me) {
+      if (!this.rateLimit(`protect:${me.id}`, 10, 60_000)) {
+        return this.bad('Too many protection purchases — slow down', 429);
+      }
       const r = this.engine.protectBuy(me, body);
       return r.error ? this.bad(r.error) : this.ok({ protection: r.protection, user: publicUser(me) });
     }

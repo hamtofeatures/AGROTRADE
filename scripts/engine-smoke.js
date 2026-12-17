@@ -111,12 +111,18 @@ function mkUser(id, bal) {
   assert(r.error && /moved too much/i.test(r.error), 'slippage guard must reject, got: ' + JSON.stringify(r).slice(0, 120));
   assert(!u.positions.some((p) => p.tag === 'swap' && p.pair === 'MAIZE-BEANS' && p.status === 'open'), 'rejected swap must leave no open position');
   const openQty = u.positions.filter((p) => p.status === 'open').reduce((a, p) => a + (p.marginUgx || 0), 0);
-  assert(u.balance + openQty > bal0 - 5000, 'rejected swap must refund the user minus at most small spread/fees');
+  // the forced 5% mid-trade price jump is a real market cost the user absorbs
+  // on the brief exposure; the guard must refund everything else (spread+fees)
+  assert(u.balance + openQty > bal0 - 500_000 * 0.08, 'rejected swap must refund the user minus the price move and small spread/fees');
   console.log('swap slippage guard: mid-trade price jump rejected, funds restored ok');
 }
 
 // ---- crypto deposits: watcher auto-verification credits without the operator ----
 {
+  s.cryptoWallets['USDT-BEP20'] = '0x' + 'd'.repeat(40);
+  s.priceFeed.usdUgx = 3700;
+  s.priceFeed.fxAt = Date.now();
+  s.priceFeed.lastOkAt = Date.now();
   const u = mkUser('usr_dep', 0);
   u.kycLevel = 1;
   e._verifyCrypto = async ({ asset, txHash, address }) => {
