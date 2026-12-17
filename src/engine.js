@@ -1162,10 +1162,14 @@ class Engine {
       const risk = this.riskStatus(user);
       if (risk.tradingBlocked) return { error: `Daily loss limit reached (−${DAILY_LOSS_LIMIT_PCT}% of day equity). Trading reopens tomorrow.` };
       if (notional > MAX_POSITION_NOTIONAL_UGX) return { error: `Max position size is ${fmtFee(MAX_POSITION_NOTIONAL_UGX)} UGX` };
+      // The size cap applies to TOTAL exposure per market, not per order —
+      // otherwise N smaller orders stack past the limit.
+      const heldNotional = round((user.positions || []).filter((p) => p.pair === m.id).reduce((a, p) => a + p.qtyBase * this.midUgx(m), 0), 2);
+      if (round(heldNotional + notional, 2) > MAX_POSITION_NOTIONAL_UGX) return { error: `Max total exposure in ${m.id} is ${fmtFee(MAX_POSITION_NOTIONAL_UGX)} UGX — close a position first` };
       if (lev > risk.maxLeverage) return { error: `Your account age allows max ${risk.maxLeverage}x leverage` };
     }
 
-    if (!opts.bot && user.balance < margin) return { error: 'Insufficient balance' };
+    if (!opts.bot && user.balance < margin + round(notional * (TRADING_FEE_BPS + LP_FEE_BPS) / 10_000, 2)) return { error: 'Insufficient balance for margin and fees' };
 
     const price = this.quoteUgx(m, side, notional);
     const qty = notional / price;
@@ -1391,8 +1395,14 @@ class Engine {
   setProtectiveOrder(user, positionId, kind, price) {
     const pos = user.positions.find((p) => p.id === positionId);
     if (!pos) return { error: 'Position not found' };
-    if (kind === 'stopLoss') pos.stopLoss = price ? Number(price) : null;
-    if (kind === 'takeProfit') pos.takeProfit = price ? Number(price) : null;
+    if (!['stopLoss', 'takeProfit'].includes(kind)) return { error: 'Unknown protective order' };
+    if (price != null && price !== '') {
+      const p = Number(price);
+      if (!Number.isFinite(p) || p <= 0) return { error: 'Protective price must be a positive number' };
+      pos[kind] = p;
+    } else {
+      pos[kind] = null;
+    }
     this.save();
     return { ok: true, position: pos };
   }
@@ -1487,6 +1497,13 @@ class Engine {
     if (notional < PROTECT_MIN_NOTIONAL_UGX) return { error: `Minimum protected amount is ${fmtFee(PROTECT_MIN_NOTIONAL_UGX)} UGX` };
     const strikeP = Number(strikePct);
     if (!(strikeP >= 50 && strikeP <= 150)) return { error: 'Strike must be 50–150% of the current price' };
+    // A floor struck at or above the current price (or a cap at or below it) is
+    // already in the money: it pays out with near-certainty because the house
+    // price cannot drift more than ±40% from reference. That turns protection
+    // into a risk-free arbitrage against the treasury, so strikes must be
+    // out of the money at purchase: floors below, caps above the live price.
+    if (kind === 'floor' && strikeP >= 100) return { error: 'A floor protects against falling prices — choose a strike below the current price (under 100%)' };
+    if (kind === 'cap' && strikeP <= 100) return { error: 'A cap protects against rising prices — choose a strike above the current price (over 100%)' };
     const depthP = Number(depthPct);
     if (!(depthP >= 1 && depthP <= 50)) return { error: 'Depth (maximum payout) must be 1–50% of the protected amount' };
     const term = Number(months != null ? months : (Number(days) / 30));
