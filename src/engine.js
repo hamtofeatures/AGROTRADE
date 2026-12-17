@@ -269,10 +269,29 @@ function freshState() {
   };
 }
 
+// Community chat rooms. Seeded, curated channels — ids are stable and shared
+// with the client, so never rename one. The staff room is read/post restricted
+// to admins and the support role.
+const COMMUNITY_ROOMS = [
+  { id: 'global', name: 'Global', kind: 'global', desc: 'Everyone, every market' },
+  { id: 'beginners', name: 'Beginners & Strategy', kind: 'beginners', desc: 'New to trading? Start here' },
+  { id: 'uganda', name: 'Uganda', kind: 'country', flag: '🇺🇬' },
+  { id: 'kenya', name: 'Kenya', kind: 'country', flag: '🇰🇪' },
+  { id: 'nigeria', name: 'Nigeria', kind: 'country', flag: '🇳🇬' },
+  { id: 'maize-beans', name: 'MAIZE-BEANS', kind: 'pair' },
+  { id: 'coffee-rice', name: 'COFFEE-RICE', kind: 'pair' },
+  { id: 'soybeans-rice', name: 'SOYBEANS-RICE', kind: 'pair' },
+  { id: 'staff', name: 'Staff room', kind: 'staff', desc: 'Private — admins and support only' },
+];
+const ROOM_MSG_CAP = 300;
+const ROOM_PIN_CAP = 3;
+const ROOM_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
+
 class Engine {
   constructor() {
     this.state = freshState();
     this.saveTimer = null;
+    this.initRooms();
   }
 
   applyState(raw) {
@@ -375,6 +394,35 @@ class Engine {
           }
           this.state.community = this.state.community || [];
           this.state.support = this.state.support || [];
+          this.initRooms();
+    }
+  }
+
+  // Seed the curated chat rooms and migrate the legacy flat community list
+  // into #global. Idempotent: called on every state adoption and safe to run
+  // against any state shape from before multi-room chat existed.
+  initRooms() {
+    const s = this.state;
+    s.community = s.community || [];
+    s.support = s.support || [];
+    s.roomReports = s.roomReports || [];
+    s.supportSeq = s.supportSeq || 0;
+    if (!s.rooms || !s.rooms.global) {
+      s.rooms = {};
+      for (const r of COMMUNITY_ROOMS) s.rooms[r.id] = { id: r.id, name: r.name, kind: r.kind, flag: r.flag, desc: r.desc, messages: [], pinned: [] };
+      if (s.community.length) {
+        const g = s.rooms.global;
+        // the legacy flat list is stored newest-first (unshift), so entries are
+        // appended in stored order to keep that convention in the room
+        for (const m of s.community) {
+          g.messages.push({ id: m.id, userId: m.userId, username: m.username, text: m.text, t: m.t, replyTo: null, reactions: {} });
+        }
+        if (g.messages.length > ROOM_MSG_CAP) g.messages.splice(0, g.messages.length - ROOM_MSG_CAP);
+        s.community = [];
+      }
+    }
+    for (const r of COMMUNITY_ROOMS) {
+      if (!s.rooms[r.id]) s.rooms[r.id] = { id: r.id, name: r.name, kind: r.kind, flag: r.flag, desc: r.desc, messages: [], pinned: [] };
     }
   }
 
@@ -387,6 +435,7 @@ class Engine {
     } catch (e) {
       console.error('[engine] failed to load state, starting fresh:', e.message);
       this.state = freshState();
+      this.initRooms();
     }
   }
 
@@ -2716,6 +2765,13 @@ class Engine {
     }
   }
 
+  // Admins plus the support role — used for chat reports and escalations.
+  notifyStaff(message) {
+    for (const u of Object.values(this.state.users)) {
+      if (u.role === 'admin' || u.role === 'support') this.notifyUser(u, message);
+    }
+  }
+
   adminCount() {
     return Object.values(this.state.users).filter((u) => u.role === 'admin').length;
   }
@@ -3325,6 +3381,10 @@ function newWalletAddress() {
 module.exports = {
   Engine,
   SINGLETON_LOCK_ID,
+  COMMUNITY_ROOMS,
+  ROOM_MSG_CAP,
+  ROOM_PIN_CAP,
+  ROOM_REACTIONS,
   newWalletAddress,
   isMarketOpenAt,
   nextMarketBoundaryAt,

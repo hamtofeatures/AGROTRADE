@@ -2859,28 +2859,140 @@ function stickyScroll(box, html, force) {
   if (force || nearBottom) box.scrollTop = box.scrollHeight;
 }
 
-/* ---------- community ---------- */
+/* ---------- community: multi-room chat ---------- */
+async function loadRooms() {
+  try {
+    const r = await api('rooms');
+    S._rooms = r;
+    const chips = $('#room-chips');
+    if (chips && r.rooms) {
+      chips.innerHTML = r.rooms.map((room) => {
+        const label = room.flag ? `${room.flag} ${esc(room.name)}` : esc(room.name);
+        return `<button class="room-chip${S.room === room.id ? ' on' : ''}${room.kind === 'staff' ? ' staff' : ''}" data-room="${room.id}">${label}</button>`;
+      }).join('');
+      chips.onclick = (e) => {
+        const b = e.target.closest('[data-room]');
+        if (!b || b.dataset.room === S.room) return;
+        S.room = b.dataset.room;
+        S.roomReply = null;
+        chips.querySelectorAll('[data-room]').forEach((x) => x.classList.toggle('on', x.dataset.room === S.room));
+        const list = $('#community-list');
+        if (list) { delete list.dataset.loaded; list.innerHTML = '<div class="chat-empty">…</div>'; }
+        loadCommunity(true);
+      };
+    }
+  } catch (_) { /* ignore */ }
+}
+
+function roomMsgHtml(m, opts) {
+  const mine = m.username === S.user?.username;
+  const reply = m.replyTo
+    ? `<div class="msg-quote"><b>@${esc(m.replyTo.username)}</b> ${esc(String(m.replyTo.text).slice(0, 80))}</div>`
+    : '';
+  const reactions = Object.entries(m.reactions || {})
+    .map(([emoji, users]) => `<button class="react${users.includes(S.user?.username) ? ' mine' : ''}" data-react="${esc(m.id)}" data-emoji="${esc(emoji)}">${esc(emoji)} ${users.length}</button>`)
+    .join('');
+  const canModerate = opts.canModerate;
+  const actions = [
+    opts.canPost ? `<button class="msg-act" data-replyto="${esc(m.id)}" title="Reply">${ic('reply', 12)}</button>` : '',
+    opts.canPost ? `<span class="react-add" data-openreact="${esc(m.id)}">😊</span>` : '',
+    !mine ? `<button class="msg-act" data-report="${esc(m.id)}" title="Report">${ic('flag', 12)}</button>` : '',
+    canModerate ? `<button class="msg-act" data-pin="${esc(m.id)}" title="Pin">${ic('pin', 12)}</button>` : '',
+    canModerate ? `<button class="msg-act" data-delmsg="${esc(m.id)}" title="Delete">${ic('x', 12)}</button>` : '',
+  ].join('');
+  return `<div class="msg ${mine ? 'mine' : 'theirs'}">
+    ${!mine && opts.avatars ? avatarHtml(m.username) : ''}
+    <div class="msg-main">
+      ${!mine ? `<div class="msg-who">${esc(m.username)}</div>` : ''}
+      <div class="bubble">${reply}${esc(m.text).replace(/\n/g, '<br>')}<span class="msg-t">${timeHM(m.t)}${actions}</span></div>
+      ${reactions ? `<div class="msg-reacts">${reactions}</div>` : ''}
+    </div>
+  </div>`;
+}
+
 async function loadCommunity(force) {
   const list = $('#community-list');
   if (!list) return;
+  if (!S._rooms) await loadRooms();
+  const roomId = S.room || 'global';
   try {
-    const r = await api('community');
+    const r = await api(`rooms/${roomId}`);
     if (!$('#community-list')) return;
-    const items = r.messages.slice().reverse().map((m) => ({ id: m.id, t: m.t, who: m.username, text: m.text, mine: m.username === S.user?.username }));
+    const items = r.messages.slice().reverse();
     const first = !list.dataset.loaded;
     list.dataset.loaded = '1';
     const cnt = $('#chat-count');
-    if (cnt) cnt.textContent = items.length ? `${items.length} message${items.length === 1 ? '' : 's'}` : '';
-    const html = items.length
-      ? bubblesHtml(items, { avatars: true, del: S.user?.role === 'admin' })
+    if (cnt) cnt.textContent = r.room?.name || '';
+    const head = $('#chat-head-name');
+    if (head) head.textContent = r.room?.name || '';
+    const pinnedHtml = r.pinned?.length
+      ? `<div class="pin-banner">${ic('pin', 13)}${r.pinned.map((p) => `<span>${esc(p.text).slice(0, 120)}</span>`).join('')}${r.canModerate ? `<button class="msg-act" data-unpin="${r.pinned.map((p) => p.id).join(',')}" title="Unpin all">${ic('x', 12)}</button>` : ''}</div>`
+      : '';
+    const rules = $('#chat-rules-line');
+    if (rules && r.room?.desc) rules.textContent = r.room.desc;
+    const body = items.length
+      ? items.map((m) => roomMsgHtml(m, { avatars: true, canPost: r.canPost, canModerate: r.canModerate })).join('')
       : `<div class="chat-empty">${ic('chat', 28)}<b>No messages yet</b><span>Be the first to say hello.</span></div>`;
+    const html = pinnedHtml + body;
     stickyScroll(list, html, force || first);
+    list.parentElement.dataset.canpost = r.canPost ? '1' : '';
+    list.parentElement.dataset.canmod = r.canModerate ? '1' : '';
     list.onclick = async (e) => {
-      const b = e.target.closest('[data-delmsg]');
-      if (!b) return;
-      try { await api(`community/${b.dataset.delmsg}`, 'DELETE'); loadCommunity(); } catch (err) { toast(err.message, true); }
+      const box = list.parentElement;
+      const react = e.target.closest('[data-react]');
+      const openreact = e.target.closest('[data-openreact]');
+      const rep = e.target.closest('[data-report]');
+      const del = e.target.closest('[data-delmsg]');
+      const pin = e.target.closest('[data-pin]');
+      const unpin = e.target.closest('[data-unpin]');
+      const reply = e.target.closest('[data-replyto]');
+      if (react) {
+        try { await api(`rooms/${roomId}/messages/${react.dataset.react}/react`, 'POST', { emoji: react.dataset.emoji }); loadCommunity(); } catch (err) { toast(err.message, true); }
+      } else if (openreact) {
+        showReactPicker(openreact.dataset.openreact);
+      } else if (rep) {
+        try { await api(`rooms/${roomId}/messages/${rep.dataset.report}/report`, 'POST', {}); toast('Reported to the moderators'); } catch (err) { toast(err.message, true); }
+      } else if (del && box.dataset.canmod) {
+        try { await api(`rooms/${roomId}/messages/${del.dataset.delmsg}`, 'DELETE'); loadCommunity(); } catch (err) { toast(err.message, true); }
+      } else if (pin && box.dataset.canmod) {
+        try { await api(`rooms/${roomId}/pin`, 'POST', { messageId: pin.dataset.pin }); loadCommunity(true); toast('Pinned'); } catch (err) { toast(err.message, true); }
+      } else if (unpin && box.dataset.canmod) {
+        try {
+          for (const pid of unpin.dataset.unpin.split(',')) await api(`rooms/${roomId}/pin/${pid}`, 'DELETE');
+          loadCommunity(true);
+        } catch (err) { toast(err.message, true); }
+      } else if (reply && box.dataset.canpost) {
+        const src = items.find((m) => m.id === reply.dataset.replyto);
+        if (src) { S.roomReply = { id: src.id, username: src.username, text: src.text }; renderRoomReplyBar(); const inp = $('#chat-input'); if (inp) inp.focus(); }
+      }
     };
-  } catch (_) { /* ignore */ }
+  } catch (err) {
+    if (err && /403|private/i.test(String(err.message))) { S.room = 'global'; }
+  }
+}
+
+function showReactPicker(messageId) {
+  const reactions = (S._rooms?.reactions || ['👍', '❤️', '😂', '😮', '😢', '🔥']);
+  const bar = $('#react-picker');
+  if (!bar) return;
+  bar.innerHTML = reactions.map((em) => `<button data-pick="${esc(em)}" data-for="${esc(messageId)}">${esc(em)}</button>`).join('');
+  bar.classList.add('open');
+  bar.onclick = async (e) => {
+    const b = e.target.closest('[data-pick]');
+    if (!b) return;
+    bar.classList.remove('open');
+    bar.innerHTML = '';
+    try { await api(`rooms/${S.room}/messages/${b.dataset.for}/react`, 'POST', { emoji: b.dataset.pick }); loadCommunity(); } catch (err) { toast(err.message, true); }
+  };
+}
+
+function renderRoomReplyBar() {
+  const bar = $('#reply-bar');
+  if (!bar) return;
+  if (!S.roomReply) { bar.innerHTML = ''; bar.classList.remove('open'); return; }
+  bar.classList.add('open');
+  bar.innerHTML = `<div class="reply-prev"><span>↩ @${esc(S.roomReply.username)}: ${esc(String(S.roomReply.text).slice(0, 60))}</span><button id="btn-reply-cancel" class="msg-act">${ic('x', 13)}</button></div>`;
+  $('#btn-reply-cancel').onclick = () => { S.roomReply = null; renderRoomReplyBar(); };
 }
 
 async function sendChat() {
@@ -2890,8 +3002,10 @@ async function sendChat() {
   const btn = $('#btn-chat-send');
   if (btn) btn.disabled = true;
   try {
-    await api('community', 'POST', { text });
+    await api(`rooms/${S.room || 'global'}/messages`, 'POST', { text, replyTo: S.roomReply?.id || null });
     if (inp) { inp.value = ''; inp.focus(); }
+    S.roomReply = null;
+    renderRoomReplyBar();
     await loadCommunity(true);
   } catch (e) { toast(e.message, true); }
   if (btn) btn.disabled = false;
@@ -2899,21 +3013,28 @@ async function sendChat() {
 
 function communityViewHtml() {
   const demo = !!S.user?.demo;
+  const staff = S.user?.role === 'admin' || S.user?.role === 'support';
+  S.room = S.room || 'global';
   return `<div class="chat-card">
     <div class="chat-head">
       <span class="chat-head-ic">${ic('chat', 20)}</span>
-      <div class="chat-head-t"><b>Trading community</b><small id="chat-count">Loading…</small></div>
+      <div class="chat-head-t"><b id="chat-head-name">Community</b><small id="chat-count">Pick a room</small></div>
     </div>
-    <div class="chat-rules">${ic('shield', 13)} Be respectful. Never share your phrase, PIN or payment details.</div>
+    <div id="room-chips" class="room-chips"></div>
+    <div class="chat-rules">${ic('shield', 13)} <span id="chat-rules-line">Be respectful. Never share your phrase, PIN or payment details.</span></div>
     <div id="community-list" class="chat-list" aria-live="polite"></div>
+    <div id="react-picker" class="react-picker"></div>
+    <div id="reply-bar" class="reply-bar"></div>
     ${demo
       ? '<div class="chat-closed">Practice accounts can read the chat but cannot post. Create a real account to join in.</div>'
-      : `<div class="chat-bar"><input id="chat-input" placeholder="Message the community" maxlength="500" autocomplete="off" enterkeyhint="send" /><button id="btn-chat-send" class="send-btn" aria-label="Send">${ic('arrow-up', 20)}</button></div>`}
+      : `<div class="chat-bar"><input id="chat-input" placeholder="Message the room" maxlength="500" autocomplete="off" enterkeyhint="send" /><button id="btn-chat-send" class="send-btn" aria-label="Send">${ic('arrow-up', 20)}</button></div>`}
+    ${staff ? '<div class="chat-staff-note">You are signed in as staff — you can moderate and see the private staff room.</div>' : ''}
   </div>`;
 }
 
 /* ---------- support ---------- */
-const SUP_TOPICS = ['Deposit', 'Withdrawal', 'Account', 'Trading', 'Other'];
+const SUP_TOPICS = ['Deposit', 'Withdrawal', 'Account', 'Trading', 'KYC', 'Other'];
+const SUP_STATUS_LABELS = { open: 'Open', in_progress: 'In progress', resolved: 'Resolved', closed: 'Closed' };
 const supSeen = () => { try { return JSON.parse(localStorage.getItem('agro_sup_seen') || '{}'); } catch (_) { return {}; } };
 const supMarkSeen = (t) => { const s = supSeen(); s[t.id] = t.messages.length; try { localStorage.setItem('agro_sup_seen', JSON.stringify(s)); } catch (_) { /* ignore */ } };
 
@@ -2947,19 +3068,25 @@ function renderSupportList() {
   const r = S._sup;
   if (!box || !r) return;
   const seen = supSeen();
-  const open = r.tickets.filter((t) => t.status === 'open');
-  const closed = r.tickets.filter((t) => t.status !== 'open');
+  const staff = !!r.staff;
+  const statusOf = (t) => t.status || 'open';
+  const isActive = (t) => ['open', 'in_progress'].includes(statusOf(t));
+  const active = r.tickets.filter((t) => isActive(t));
+  const done = r.tickets.filter((t) => !isActive(t));
   const f = S.supFilter === 'closed' ? 'closed' : 'open';
-  const shown = f === 'open' ? open : closed;
+  const shown = f === 'open' ? active : done;
+  const prioBadge = (p) => p && p !== 'normal' ? ` <span class="sup-prio ${p}">${p === 'urgent' ? '!! ' : ''}${esc(p)}</span>` : '';
+  const catChip = (c) => c ? `<span class="sup-cat">${esc(c)}</span>` : '';
   const row = (t) => {
     const last = t.messages[t.messages.length - 1] || {};
-    const unread = !r.isAdmin && last.by === 'admin' && t.messages.length > (seen[t.id] || 0);
+    const unread = !staff && last.by === 'admin' && t.messages.length > (seen[t.id] || 0);
+    const st = statusOf(t);
     const prev = String(last.text || '').replace(/\s+/g, ' ');
     return `<button class="tk" data-ticket="${esc(t.id)}">
-      <span class="tk-ic ${t.status === 'open' ? 'open' : ''}">${ic(t.status === 'open' ? 'chat' : 'check', 18)}</span>
+      <span class="tk-ic ${isActive(t) ? 'open' : ''}">${ic(isActive(t) ? 'chat' : 'check', 18)}</span>
       <span class="tk-main">
-        <span class="tk-top"><b>${esc(t.subject)}</b><small>${ago(last.t || t.createdAt)}</small></span>
-        <span class="tk-prev">${r.isAdmin ? `<em>@${esc(t.username)}</em> · ` : ''}${last.by === 'admin' ? 'Support: ' : (r.isAdmin ? '' : 'You: ')}${esc(prev.slice(0, 70))}${prev.length > 70 ? '…' : ''}</span>
+        <span class="tk-top"><b>#${t.number || '?'} ${esc(t.subject)}</b><small>${ago(last.t || t.createdAt)}</small></span>
+        <span class="tk-prev">${catChip(t.category)}${prioBadge(t.priority)} <span class="sup-status ${st}">${SUP_STATUS_LABELS[st] || st}</span>${t.assignedTo && staff ? ` · <em>@${esc(t.assignedTo)}</em>` : ''} · ${staff ? `<em>@${esc(t.username)}</em> · ` : ''}${last.by === 'admin' ? 'Support: ' : (staff ? '' : 'You: ')}${esc(prev.slice(0, 60))}${prev.length > 60 ? '…' : ''}</span>
       </span>
       ${unread ? '<span class="tk-dot" aria-label="New reply"></span>' : ''}
     </button>`;
@@ -2967,11 +3094,12 @@ function renderSupportList() {
   box.innerHTML = `
     <div class="sup-top">
       <div class="seg sup-seg">
-        <button data-f="open" class="${f === 'open' ? 'active' : ''}">Open${open.length ? ` (${open.length})` : ''}</button>
-        <button data-f="closed" class="${f === 'closed' ? 'active' : ''}">Closed${closed.length ? ` (${closed.length})` : ''}</button>
+        <button data-f="open" class="${f === 'open' ? 'active' : ''}">Open${active.length ? ` (${active.length})` : ''}</button>
+        <button data-f="closed" class="${f === 'closed' ? 'active' : ''}">Done${done.length ? ` (${done.length})` : ''}</button>
       </div>
       <button id="btn-support-new" class="btn small">+ New request</button>
     </div>
+    ${staff ? `<div class="sup-staff-note">${ic('shield', 12)} Staff view — you see every ticket. Reply to a ticket to claim it.</div>` : ''}
     ${shown.length
       ? `<div class="sec tk-list">${shown.map(row).join('')}</div>`
       : `<div class="chat-empty">${ic('phone', 28)}<b>${f === 'open' ? 'No open requests' : 'Nothing closed yet'}</b><span>${f === 'open' ? 'Need help? Send us a request and we will reply here.' : 'Resolved requests appear here.'}</span></div>`}`;
@@ -2989,6 +3117,7 @@ function renderSupportNew(topic = '') {
   if (!box) return;
   pageBack(false);
   box.onclick = null;
+  let chosen = topic;
   box.innerHTML = `
     <div class="thread-head"><button id="btn-sup-back" class="ib" aria-label="Back">${ic('back', 22)}</button><div class="thread-t"><b>New request</b><small>We reply here in the app</small></div></div>
     <div class="card">
@@ -3003,6 +3132,7 @@ function renderSupportNew(topic = '') {
   $('#sup-topics').onclick = (e) => {
     const b = e.target.closest('[data-topic]');
     if (!b) return;
+    chosen = b.dataset.topic;
     box.querySelectorAll('[data-topic]').forEach((x) => x.classList.toggle('on', x === b));
     const s = $('#sup-subject');
     if (!s.value.trim() || SUP_TOPICS.some((t) => s.value === t + ': ')) s.value = b.dataset.topic + ': ';
@@ -3012,7 +3142,7 @@ function renderSupportNew(topic = '') {
     const se = $('#sup-error'); se.textContent = '';
     const btn = $('#btn-sup-send'); btn.disabled = true;
     try {
-      const r = await api('support', 'POST', { subject: $('#sup-subject').value.trim(), text: $('#sup-text').value.trim() });
+      const r = await api('support', 'POST', { subject: $('#sup-subject').value.trim(), text: $('#sup-text').value.trim(), category: chosen });
       toast('Request sent');
       S.supNew = false; S.supFilter = 'open';
       await loadSupport();
@@ -3034,13 +3164,29 @@ function renderSupportThread(t, isAdmin) {
   if (!box) return;
   pageBack(false);
   supMarkSeen(t);
-  const closed = t.status === 'closed';
+  const st = t.status || 'open';
+  const closed = st === 'closed';
   box.onclick = null;
+  const staffBar = isAdmin && !closed
+    ? `<div class="sup-staff-bar">
+        <div class="sup-staff-row">
+          ${st === 'open' ? `<button class="btn small" data-supstatus="in_progress">Start working</button>` : ''}
+          ${st !== 'resolved' ? `<button class="btn small primary" data-supstatus="resolved">Mark resolved</button>` : ''}
+          <button class="btn small ghost" data-supstatus="closed">Close</button>
+        </div>
+        <div class="sup-staff-row">
+          <button class="btn small ghost" data-supassign>${t.assignedTo === S.user?.username ? 'Release' : 'Assign to me'}</button>
+          <select id="sup-prio" class="sup-prio-sel" aria-label="Priority">
+            ${['low', 'normal', 'high', 'urgent'].map((p) => `<option value="${p}"${(t.priority || 'normal') === p ? ' selected' : ''}>${p}</option>`).join('')}
+          </select>
+        </div>
+      </div>`
+    : '';
   box.innerHTML = `
     <div class="thread-head">
       <button id="btn-sup-back" class="ib" aria-label="Back to requests">${ic('back', 22)}</button>
-      <div class="thread-t"><b>${esc(t.subject)}</b><small>${isAdmin ? `@${esc(t.username)} · ` : ''}Opened ${esc(dayLabel(t.createdAt))}</small></div>
-      <span class="badge ${closed ? '' : 'pending'}">${closed ? 'Closed' : 'Open'}</span>
+      <div class="thread-t"><b>#${t.number || '?'} ${esc(t.subject)}</b><small>${esc(t.category || 'Other')}${t.assignedTo ? ` · @${esc(t.assignedTo)}` : ''} · Opened ${esc(dayLabel(t.createdAt))}</small></div>
+      <span class="badge ${st === 'resolved' || st === 'closed' ? 'approved' : 'pending'}">${SUP_STATUS_LABELS[st] || st}</span>
     </div>
     <div class="chat-card thread-card">
       <div id="sup-msgs" class="chat-list"></div>
@@ -3048,7 +3194,7 @@ function renderSupportThread(t, isAdmin) {
         ? '<div class="chat-closed">This request is closed. Open a new one if you still need help.<button id="btn-sup-again" class="btn small u12">+ New request</button></div>'
         : `<div class="chat-bar"><input id="sup-reply" placeholder="Write a reply" maxlength="1000" autocomplete="off" enterkeyhint="send" /><button id="btn-sup-reply" class="send-btn" aria-label="Send">${ic('arrow-up', 20)}</button></div>`}
     </div>
-    ${isAdmin && !closed ? '<button id="btn-sup-close" class="btn small ghost u9">Mark as resolved</button>' : ''}`;
+    ${staffBar}`;
   stickyScroll($('#sup-msgs'), bubblesHtml(supportItems(t, isAdmin), { avatars: false }), true);
   $('#btn-sup-back').onclick = () => { S.supOpen = null; loadSupport(); renderSupportList(); };
   const again = $('#btn-sup-again');
@@ -3068,18 +3214,41 @@ function renderSupportThread(t, isAdmin) {
     btn.disabled = false;
   };
   if (input) { $('#btn-sup-reply').onclick = send; input.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); }); }
-  const closeBtn = $('#btn-sup-close');
-  if (closeBtn) closeBtn.onclick = async () => {
-    try { await api(`support/${t.id}/close`, 'POST', {}); toast('Marked as resolved'); S.supOpen = null; await loadSupport(); renderSupportList(); }
+  box.querySelectorAll('[data-supstatus]').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api(`support/${t.id}/status`, 'POST', { status: b.dataset.supstatus });
+        toast(b.dataset.supstatus === 'resolved' ? 'Marked as resolved' : 'Status updated');
+        await loadSupport();
+        const nt = S._sup?.tickets.find((x) => x.id === t.id);
+        if (nt && S.supOpen === t.id) renderSupportThread(nt, S._sup.isAdmin); else renderSupportList();
+      } catch (e) { toast(e.message, true); }
+    };
+  });
+  const assignBtn = box.querySelector('[data-supassign]');
+  if (assignBtn) assignBtn.onclick = async () => {
+    try {
+      await api(`support/${t.id}/assign`, 'POST', { unassign: t.assignedTo === S.user?.username });
+      await loadSupport();
+      const nt = S._sup?.tickets.find((x) => x.id === t.id);
+      if (nt && S.supOpen === t.id) renderSupportThread(nt, S._sup.isAdmin);
+    } catch (e) { toast(e.message, true); }
+  };
+  const prioSel = $('#sup-prio');
+  if (prioSel) prioSel.onchange = async () => {
+    try { await api(`support/${t.id}/priority`, 'POST', { priority: prioSel.value }); toast('Priority updated'); }
     catch (e) { toast(e.message, true); }
   };
 }
 
 function updateSupportThread(t, isAdmin) {
   const msgs = $('#sup-msgs');
-  const closedNow = t.status === 'closed';
+  const st = t.status || 'open';
+  const closedNow = st === 'closed';
   const closedShown = !$('#sup-reply');
-  if (!msgs || closedNow !== closedShown) { renderSupportThread(t, isAdmin); return; }
+  const statusChanged = t._shownStatus && t._shownStatus !== st;
+  t._shownStatus = st;
+  if (!msgs || closedNow !== closedShown || statusChanged) { renderSupportThread(t, isAdmin); return; }
   stickyScroll(msgs, bubblesHtml(supportItems(t, isAdmin), { avatars: false }));
   supMarkSeen(t);
 }
