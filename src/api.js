@@ -613,6 +613,22 @@ class Api {
       return this.bad('Account suspended — contact support', 403);
     }
 
+    // Demo accounts live on paper money: every real-money or real-trade route
+    // is blocked outright so a future regression can never let a practice
+    // account touch the treasury, the pools or the vaults.
+    if (me && me.demo && method !== 'GET' && !path.startsWith('/api/admin')) {
+      const moneyPath = path === '/api/positions' || path === '/api/orders' || path === '/api/swap' || path === '/api/swap/quote'
+        || path === '/api/protect/quote' || path === '/api/protect/buy'
+        || path === '/api/intents' || path === '/api/intents/preview' || path === '/api/intents/execute'
+        || path === '/api/deposits' || path === '/api/withdrawals/prepare' || path === '/api/withdrawals/confirm'
+        || path === '/api/transfer' || path === '/api/alerts'
+        || (seg[1] === 'positions' && (seg[3] === 'close' || seg[3] === 'protect'))
+        || (seg[1] === 'pools' && (seg[3] === 'add' || seg[3] === 'remove'))
+        || (seg[1] === 'vaults' && (seg[3] === 'join' || seg[3] === 'leave'))
+        || (seg[1] === 'intents' && seg[3] === 'cancel');
+      if (moneyPath) return this.bad('Practice accounts use demo money only — create a real account to trade', 403);
+    }
+
     // ----- markets (public) -----
     if (method === 'GET' && path === '/api/markets') {
       // per-IP throttle: the SSE stream is the intended live feed, polling
