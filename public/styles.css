@@ -1193,3 +1193,85 @@ body {
 .home-breakdown.gcx-coffee .bd-r small { color: #f59e0b; }
 .home-breakdown.gcx-soy    .bd-r small { color: #5b8cff; }
 .home-breakdown.gcx-wallet .bd-r small { color: #e879f9; }
+
+/* ==========================================================================
+   9. Demo fidelity pass — phone chrome, status bar, 5-tab glyph nav
+   ========================================================================== */
+
+/* --- phone frame: 414px column on mobile, sidebar layout untouched >=1100px --- */
+@media (max-width: 1099px) {
+  #main-screen {
+    position: relative;
+    width: 100%;
+    max-width: 414px;
+    margin: 0 auto;
+    background: var(--phone-bg, #08080b);
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.09), 0 30px 90px rgba(0, 0, 0, 0.9);
+  }
+  .statusbar { display: flex; }
+  .phone-aura { display: block; }
+  .shell-body, .tabs, .shell-head { position: relative; z-index: 1; }
+}
+@media (min-width: 900px) and (max-width: 1099px) {
+  .tabs { position: sticky; bottom: 0; left: auto; right: auto; transform: none; width: auto; max-width: none; }
+  #main-screen { padding-bottom: 0; }
+}
+@media (min-width: 1100px) {
+  .statusbar, .phone-aura { display: none; }
+}
+
+/* --- status bar (demo chrome) --- */
+.statusbar {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  flex: 0 0 auto;
+  padding: 10px 24px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.9);
+  position: relative;
+  z-index: 1;
+}
+.sb-notch { width: 80px; height: 16px; border-radius: 9999px; background: #000; border: 1px solid rgba(255, 255, 255, 0.05); }
+.sb-sig { display: flex; align-items: center; gap: 6px; font-size: 10px; color: rgba(255, 255, 255, 0.75); }
+.sb-sig b { padding: 1px 5px; border-radius: 5px; background: rgba(255, 255, 255, 0.15); font-size: 10px; font-weight: 700; }
+
+/* --- ambient aura tinted by the active card's glow --- */
+.phone-aura {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: radial-gradient(75% 42% at 50% 18%, var(--active-glow-soft, rgba(52, 211, 153, 0.18)), transparent 72%);
+  transition: background 0.55s ease;
+}
+
+/* --- bottom nav: demo's 5-button glyph bar --- */
+.tab-glyph { font-size: 17px; line-height: 1; }
+.tab[aria-current="page"] .tab-glyph { filter: drop-shadow(0 0 8px color-mix(in srgb, var(--green) 65%, transparent)); }
+
+/* the home screen carries its own demo top bar — hide the generic title bar */
+body[data-tab="home"] .shell-head { display: none; }
+
+/* --- home top bar: brand + month, market-open pill + currency --- */
+.home-brand { display: flex; align-items: center; gap: 10px; }
+.home-logo { width: 32px; height: 32px; border-radius: 9px; }
+.home-brand-txt b { display: block; font-size: 12px; font-weight: 800; letter-spacing: 0.02em; color: var(--strong); line-height: 1.1; }
+.home-brand-txt small { display: block; font-size: 10px; font-weight: 500; color: var(--muted); margin-top: 2px; }
+.home-top-r { display: flex; align-items: center; gap: 8px; }
+.home-open { display: inline-flex; align-items: center; gap: 6px; color: #6ee7b7; }
+.home-open.closed { color: #fda4af; }
+.home-open .pulse-dot { width: 7px; height: 7px; border-radius: 9999px; background: #34d399; box-shadow: 0 0 10px rgba(52, 211, 153, 0.95); animation: ag-pulse 2.2s ease-in-out infinite; }
+.home-open.closed .pulse-dot { background: #fb7185; box-shadow: 0 0 10px rgba(251, 113, 133, 0.9); animation: none; }
+@keyframes ag-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.5; transform: scale(0.84); }
+}
+
+/* --- exact demo sizing: 244px ring, 192px cards --- */
+.home-ring-wrap { width: 244px; height: 244px; }
+#dot-ring { width: 244px; height: 244px; cursor: pointer; }
+.home-ring-center #ring-main { font-size: 28px; }
+.glow-card { height: 192px; }
